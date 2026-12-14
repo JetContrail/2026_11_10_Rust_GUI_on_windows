@@ -1,4 +1,6 @@
+# No `channel`: the toolchain selected with `rustup default` is used as-is.
+# On Windows that is `stable-x86_64-pc-windows-gnu` (GNU linker, no Visual
+# Studio). A fixed channel here would override it with the host's default
+# (MSVC) toolchain.
 [toolchain]
-channel = "stable"
 components = ["rustfmt", "clippy"]
-targets = ["x86_64-pc-windows-msvc"]
