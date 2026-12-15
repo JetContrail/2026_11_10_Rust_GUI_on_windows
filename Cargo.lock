@@ -2351,7 +2351,7 @@ dependencies = [
 
 [[package]]
 name = "paint-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "paint-domain",
  "paint-engine",
@@ -2362,11 +2362,11 @@ dependencies = [
 
 [[package]]
 name = "paint-domain"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "paint-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ab_glyph",
  "epaint_default_fonts",
@@ -2375,7 +2375,7 @@ dependencies = [
 
 [[package]]
 name = "paint-persistence"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64",
  "fontique",
@@ -2388,14 +2388,14 @@ dependencies = [
 
 [[package]]
 name = "paint-tools"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "paint-domain",
 ]
 
 [[package]]
 name = "paint-ui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "eframe",
  "egui_kittest",
