@@ -5,6 +5,8 @@ param(
     [string]$Exe = "target/release/paint.exe"
 )
 $ErrorActionPreference = "Stop"
+# .NET resolves relative paths against the process directory, not $PWD.
+$Exe = (Resolve-Path -LiteralPath $Exe).Path
 
 $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($Exe))
 
