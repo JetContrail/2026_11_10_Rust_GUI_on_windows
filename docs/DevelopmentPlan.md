@@ -8,8 +8,8 @@
 |---|---|
 | 初期状態 | 空リポジトリ (コミット 0 件、ブランチなし) |
 | 対応 | `main` に bootstrap コミット (.gitignore / .gitattributes / README スタブ) のみ作成。以降は全て PR 経由 |
-| ツールチェーン | Rust stable (`rust-toolchain.toml` で `channel = "stable"` を指定し常に最新安定版を使用) |
-| 対象 | Windows 10 / 11 64bit (`x86_64-pc-windows-msvc`)、静的 CRT リンクで単体実行可能な exe |
+| ツールチェーン | Rust stable の GNU ツールチェーン (`rustup default stable-x86_64-pc-windows-gnu`)。`rust-toolchain.toml` は channel を固定せず rustfmt / clippy のみ指定 |
+| 対象 | Windows 10 / 11 64bit (`x86_64-pc-windows-gnu`、GNU リンカー)、静的リンクで単体実行可能な exe |
 
 ## 2. GUI フレームワーク選定
 

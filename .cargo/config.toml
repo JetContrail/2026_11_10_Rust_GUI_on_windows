@@ -1,4 +1,8 @@
-# Link the MSVC C runtime statically so paint.exe runs standalone
-# (no Visual C++ Redistributable required on Windows 10/11).
-[target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+# Windows (x86_64-pc-windows-gnu):
+# - crt-static: link the C runtime and libgcc/winpthread statically so
+#   paint.exe runs standalone (no MinGW DLLs required on Windows 10/11).
+# - link-self-contained: always link with the GNU linker and MinGW-w64
+#   libraries bundled with the rustup toolchain (stable-x86_64-pc-windows-gnu),
+#   even when another MinGW (e.g. MSYS2 UCRT gcc) is on PATH.
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-self-contained=yes"]

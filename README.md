@@ -23,13 +23,15 @@ Windows 10 / 11 (64bit) 向けのお絵描きソフトです。Rust + [egui / ef
 
 ## ビルド方法
 
-必要なもの: [Rust](https://rustup.rs/) stable (1.95 以上)。Windows では Visual Studio Build Tools (C++ によるデスクトップ開発) も必要です。
+必要なもの: [Rust](https://rustup.rs/) stable (1.95 以上) の GNU ツールチェーン。リンクには Rust 同梱の GNU リンカー (MinGW-w64) を使うため、Visual Studio Build Tools は不要です。
 
 ```powershell
+rustup self update                              # rustup を最新にする
+rustup default stable-x86_64-pc-windows-gnu     # GNU ツールチェーンを既定にする (初回のみ)
 cargo build --release --locked
 ```
 
-`target\release\paint.exe` が生成されます。C ランタイムを静的リンクしているため、この exe 1 つをコピーするだけで動作します。CI の成果物 (`paint-windows-x64`) からも取得できます。
+`target\release\paint.exe` が生成されます。C ランタイムなどを静的リンクしているため、この exe 1 つをコピーするだけで動作します (MinGW の DLL も不要)。`rust-toolchain.toml` はツールチェーンを固定せず、`rustup default` で選んだものを使います。CI の成果物 (`paint-windows-x64`) からも取得できます。
 
 ## 実行方法
 
@@ -93,6 +95,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked          # Unit / Integration / E2E
 cargo build --release --locked
+./scripts/check-gnu-exe.ps1              # GNU リンカーでリンクされ、ランタイム DLL 不要か (Windows)
 ./scripts/smoke.ps1                      # 起動 3 秒以内・メモリ 500MB 以下 (Windows)
 ```
 
