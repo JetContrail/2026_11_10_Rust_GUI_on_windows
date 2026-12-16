@@ -53,6 +53,47 @@ jobs:
           path: target/release/paint.exe
           if-no-files-found: error
 
+  windows-foreign-mingw:
+    name: GNU build with llvm-mingw on PATH (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      LLVM_MINGW: llvm-mingw-20261215-ucrt-x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain (stable-x86_64-pc-windows-gnu, GNU linker)
+        shell: pwsh
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
+          rustup default stable-x86_64-pc-windows-gnu
+          rustc -vV
+      - name: Put llvm-mingw (UCRT) first on PATH
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/$env:LLVM_MINGW.zip" -OutFile llvm-mingw.zip
+          Expand-Archive llvm-mingw.zip -DestinationPath C:\
+          "C:\$env:LLVM_MINGW\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Show linker resolution
+        shell: pwsh
+        run: where.exe gcc x86_64-w64-mingw32-gcc ld
+      - name: cargo build --release
+        run: cargo build --release --locked
+      - name: Link command (diagnostic)
+        shell: pwsh
+        run: cargo rustc --release --locked -p paint-ui --bin paint -- --print link-args -C link-arg=-v
+      - name: Check paint.exe is GNU-linked
+        shell: pwsh
+        run: ./scripts/check-gnu-exe.ps1
+      - name: Release smoke test
+        shell: pwsh
+        run: ./scripts/smoke.ps1
+      - name: Upload paint.exe
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: paint-windows-x64-llvm-mingw-path
+          path: target/release/paint.exe
+
   linux:
     name: Lint & Test (ubuntu-latest)
     runs-on: ubuntu-latest
