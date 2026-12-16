@@ -37,6 +37,9 @@ GNU assembler (as.exe) not found on PATH. Install GNU MinGW-w64 and add its bin 
 See README (Build).
 "@
 }
+# Environment changes are restored afterwards so the calling shell is unchanged.
+$savedPath = $env:PATH
+$savedRustflags = $env:CARGO_ENCODED_RUSTFLAGS
 # dlltool runs the first as.exe on PATH.
 $env:PATH = "$(Split-Path -Parent $gnuAs);$env:PATH"
 
@@ -47,6 +50,11 @@ $rustflags = @(
     "-C", "link-self-contained=yes",
     "-C", "dlltool=$dlltool"
 )
-$env:CARGO_ENCODED_RUSTFLAGS = $rustflags -join [char]0x1f
-cargo @cargoArgs
+try {
+    $env:CARGO_ENCODED_RUSTFLAGS = $rustflags -join [char]0x1f
+    cargo @cargoArgs
+} finally {
+    $env:PATH = $savedPath
+    $env:CARGO_ENCODED_RUSTFLAGS = $savedRustflags
+}
 exit $LASTEXITCODE
