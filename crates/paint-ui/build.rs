@@ -10,7 +10,7 @@
 //!   dependency fails with "CreateProcess" (e.g. rustup's self-contained dlltool).
 
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
@@ -23,8 +23,12 @@ fn main() {
     }
     let rustflags = env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
     let dlltool = match dlltool_flag(&rustflags) {
-        Some(path) => path,
-        None => match first_on_path("dlltool.exe") {
+        Some(path) if path.parent().is_some_and(|dir| !dir.as_os_str().is_empty()) => path,
+        Some(name) => match first_on_path(&name) {
+            Some(path) => path,
+            None => return,
+        },
+        None => match first_on_path(Path::new("dlltool.exe")) {
             Some(path) => path,
             None => fail("PATH に dlltool.exe がありません / dlltool.exe is not on PATH"),
         },
@@ -62,12 +66,12 @@ fn fail(reason: &str) -> ! {
 fn dlltool_flag(encoded_rustflags: &str) -> Option<PathBuf> {
     encoded_rustflags
         .split('\x1f')
-        .filter_map(|flag| flag.trim_start_matches("-C").strip_prefix("dlltool="))
+        .filter_map(|flag| flag.split_once("dlltool=").map(|(_, path)| path))
         .next_back()
         .map(PathBuf::from)
 }
 
-fn first_on_path(name: &str) -> Option<PathBuf> {
+fn first_on_path(name: &Path) -> Option<PathBuf> {
     env::split_paths(&env::var_os("PATH")?)
         .map(|dir| dir.join(name))
         .find(|path| path.is_file())
