@@ -25,7 +25,7 @@ foreach ($dir in $env:PATH -split ";") {
     if (-not $dir) { continue }
     $candidate = Join-Path $dir "as.exe" -ErrorAction SilentlyContinue
     if (-not $candidate -or -not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
-    if ((& $candidate --version 2>$null | Out-String) -match "GNU assembler") {
+    if ((& $candidate --version 2>$null | Out-String) -match "GNU") {
         $gnuAs = $candidate
         break
     }
