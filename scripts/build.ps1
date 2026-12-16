@@ -1,15 +1,16 @@
-# Builds with the GNU dlltool bundled with rustup (stable-x86_64-pc-windows-gnu),
-# even when another MinGW such as llvm-mingw is first on PATH.
+# Builds paint with the GNU toolchain (#38). Default: cargo build --release --locked
+#   ./scripts/build.ps1                  # release build
+#   ./scripts/build.ps1 test --workspace # any cargo arguments
 #
-# rustc creates import libraries with the first dlltool.exe on PATH. An LLVM
-# dlltool (llvm-mingw) produces libraries that GNU ld links incorrectly, and the
-# resulting paint.exe crashes at startup with 0xC0000005 (#38). The libraries
-# are embedded in each dependency's rlib, so this script passes `-C dlltool`
-# through rustflags: the changed flags also make Cargo rebuild every crate
-# instead of reusing rlibs built with the wrong dlltool.
-#
-# Usage: ./scripts/build.ps1                  # cargo build --release --locked
-#        ./scripts/build.ps1 test --workspace # any cargo arguments
+# Dependencies such as windows-link use raw-dylib, so rustc creates Windows
+# import libraries with dlltool while building. This needs GNU binutils:
+# - rustc takes the first dlltool.exe on PATH. An LLVM dlltool (llvm-mingw)
+#   produces libraries that GNU ld links incorrectly, and paint.exe crashes at
+#   startup with 0xC0000005. This script passes rustup's GNU dlltool with
+#   `-C dlltool`. The libraries are embedded in each dependency's rlib, and the
+#   changed rustflags make Cargo rebuild crates built with another dlltool.
+# - GNU dlltool runs the GNU assembler (as.exe), which rustup does not ship.
+#   It must come from a GNU MinGW-w64 install (README: MinGW-Builds).
 $ErrorActionPreference = "Stop"
 $cargoArgs = if ($args.Count -gt 0) { $args } else { @("build", "--release", "--locked") }
 
@@ -18,6 +19,27 @@ $dlltool = Join-Path $sysroot "lib\rustlib\x86_64-pc-windows-gnu\bin\self-contai
 if (-not (Test-Path -LiteralPath $dlltool)) {
     throw "$dlltool not found. Run: rustup default stable-x86_64-pc-windows-gnu"
 }
+
+$gnuAs = $null
+foreach ($dir in $env:PATH -split ";") {
+    if (-not $dir) { continue }
+    $candidate = Join-Path $dir "as.exe" -ErrorAction SilentlyContinue
+    if (-not $candidate -or -not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+    if ((& $candidate --version 2>$null | Out-String) -match "GNU assembler") {
+        $gnuAs = $candidate
+        break
+    }
+}
+if (-not $gnuAs) {
+    throw @"
+GNU assembler (as.exe) not found on PATH. Install GNU MinGW-w64 and add its bin folder to PATH:
+  https://github.com/niXman/mingw-builds-binaries/releases (x86_64-*-release-posix-seh-msvcrt)
+See README (Build).
+"@
+}
+# dlltool runs the first as.exe on PATH.
+$env:PATH = "$(Split-Path -Parent $gnuAs);$env:PATH"
+
 # CARGO_ENCODED_RUSTFLAGS replaces the rustflags in .cargo/config.toml; keep the
 # first four flags in sync with it.
 $rustflags = @(

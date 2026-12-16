@@ -36,9 +36,10 @@ fn main() {
          このままビルドすると paint.exe が起動直後に 0xC0000005 で終了します (#38)。\n\
          次のどちらかでビルドしてください:\n\
          \x20 ./scripts/build.ps1\n\
-         \x20 PATH から llvm-mingw を外し、cargo clean してからビルドする\n\n\
+         \x20 GNU 版 MinGW-w64 の bin を llvm-mingw より前に PATH に入れ、cargo clean してからビルドする\n\
+         (どちらも GNU 版 MinGW-w64 が必要です。README の「ビルド方法」を参照)\n\n\
          {} is not GNU binutils dlltool; the linked paint.exe would crash at startup.\n\
-         Build with ./scripts/build.ps1 instead.\n",
+         Build with ./scripts/build.ps1 instead (needs GNU MinGW-w64, see README).\n",
         dlltool.display(),
         dlltool.display(),
     );

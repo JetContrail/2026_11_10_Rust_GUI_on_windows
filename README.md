@@ -23,21 +23,23 @@ Windows 10 / 11 (64bit) 向けのお絵描きソフトです。Rust + [egui / ef
 
 ## ビルド方法
 
-必要なもの: [Rust](https://rustup.rs/) stable (1.95 以上) の GNU ツールチェーン。リンクには Rust 同梱の GNU リンカー (MinGW-w64) を使うため、Visual Studio Build Tools は不要です。
+必要なもの (Visual Studio は不要です):
+- [Rust](https://rustup.rs/) stable (1.95 以上) の GNU ツールチェーン (`stable-x86_64-pc-windows-gnu`)。リンクは Rust 同梱の GNU リンカーで行います
+- GNU 版の MinGW-w64。推奨は [MinGW-Builds](https://github.com/niXman/mingw-builds-binaries/releases) の `x86_64-<版>-release-posix-seh-msvcrt-<版>.7z` です (CI は 16.2.0-rt_v14-rev1 を使用)。展開した `mingw64\bin` を PATH に追加してください
+
+GNU 版 MinGW-w64 が必要なのは、依存クレート (windows-link など) のために rustc がビルド中に `dlltool` で Windows API の取り込みライブラリを作り、`dlltool` が GNU アセンブラー (`as.exe`) を呼ぶためです。rustup の GNU ツールチェーンには `as.exe` が含まれません。llvm-mingw は GNU 版の代わりになりません ([#38](https://github.com/JetContrail/2026_11_10_Rust_GUI_on_windows/issues/38))。
 
 ```powershell
 rustup self update                              # rustup を最新にする
 rustup default stable-x86_64-pc-windows-gnu     # GNU ツールチェーンを既定にする (初回のみ)
-cargo build --release --locked
+./scripts/build.ps1                             # cargo build --release --locked を実行
 ```
 
 `target\release\paint.exe` が生成されます。C ランタイムなどを静的リンクしているため、この exe 1 つをコピーするだけで動作します (MinGW の DLL も不要)。`rust-toolchain.toml` はツールチェーンを固定せず、`rustup default` で選んだものを使います。CI の成果物 (`paint-windows-x64`) からも取得できます。
 
-**llvm-mingw などの別の MinGW が PATH の先頭にある場合:** `cargo build` はビルドを止め、案内を表示します。その環境のまま普通に cargo build すると、rustc が LLVM 版の `dlltool.exe` を使い、起動直後に落ちる exe ができてしまうためです ([#38](https://github.com/JetContrail/2026_11_10_Rust_GUI_on_windows/issues/38))。代わりに次のスクリプトでビルドしてください。rustup 同梱の GNU の dlltool を指定して `cargo build --release --locked` を実行します (`./scripts/build.ps1 test --workspace` のように cargo の引数も渡せます)。PATH から llvm-mingw を外して普通に `cargo build` する場合は、先に一度 `cargo clean` してください。
+`scripts/build.ps1` は PATH 上の GNU 版 `as.exe` を確かめます。そのうえで、llvm-mingw などが PATH にあっても rustup 同梱の GNU の `dlltool` を使ってビルドします。`./scripts/build.ps1 test --workspace` のように cargo の引数も渡せます。スクリプトの実行が無効になっている PC では `powershell -ExecutionPolicy Bypass -File scripts\build.ps1` で実行してください。
 
-```powershell
-./scripts/build.ps1
-```
+GNU 版 MinGW-w64 の bin が PATH の先頭にあれば、`cargo build --release --locked` でもビルドできます。llvm-mingw の `dlltool.exe` が先に見つかる場合、`cargo build` は起動直後に落ちる exe を作らないようビルドを止めて案内を表示します。その状態で一度ビルドした場合は、PATH を直したあと `cargo clean` してください (`scripts/build.ps1` では不要です)。
 
 ## 実行方法
 

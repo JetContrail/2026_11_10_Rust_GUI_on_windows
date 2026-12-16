@@ -59,6 +59,8 @@ jobs:
     timeout-minutes: 45
     env:
       LLVM_MINGW: llvm-mingw-20261215-ucrt-x86_64
+      MINGW_BUILDS: 16.2.0
+      MINGW_BUILDS_RT: rt_v14-rev1
     steps:
       - uses: actions/checkout@v4
       - name: Rust toolchain (stable-x86_64-pc-windows-gnu, GNU linker)
@@ -88,6 +90,23 @@ jobs:
           if (-not $out.Contains("scripts/build.ps1")) { Write-Output $out; throw "build failed without the #38 guidance" }
           Write-Output "OK: build stopped with guidance"
           $global:LASTEXITCODE = 0
+      - name: scripts/build.ps1 must ask for GNU MinGW-w64 when as.exe is missing
+        shell: pwsh
+        run: |
+          try { ./scripts/build.ps1; $msg = "" } catch { $msg = $_.Exception.Message }
+          if (-not $msg.Contains("mingw-builds-binaries")) { throw "build.ps1 did not stop with the MinGW-Builds guidance: '$msg'" }
+          Write-Output "OK: $msg"
+          $global:LASTEXITCODE = 0
+      - name: Install GNU MinGW-w64 (MinGW-Builds) after llvm-mingw on PATH
+        shell: pwsh
+        run: |
+          $asset = "x86_64-$env:MINGW_BUILDS-release-posix-seh-msvcrt-$($env:MINGW_BUILDS_RT).7z"
+          Invoke-WebRequest "https://github.com/niXman/mingw-builds-binaries/releases/download/$env:MINGW_BUILDS-$env:MINGW_BUILDS_RT/$asset" -OutFile mingw-builds.7z
+          7z x mingw-builds.7z -oC:\mingw-builds | Out-Null
+          "PATH=$env:PATH;C:\mingw-builds\mingw64\bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Show tool resolution (after MinGW-Builds)
+        shell: pwsh
+        run: where.exe dlltool as
       - name: Build with scripts/build.ps1
         shell: pwsh
         run: ./scripts/build.ps1
