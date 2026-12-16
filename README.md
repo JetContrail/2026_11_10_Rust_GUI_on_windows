@@ -23,7 +23,11 @@ Windows 10 / 11 (64bit) 向けのお絵描きソフトです。Rust + [egui / ef
 
 ## ビルド方法
 
-必要なもの: [Rust](https://rustup.rs/) stable (1.95 以上) の GNU ツールチェーン。リンクには Rust 同梱の GNU リンカー (MinGW-w64) を使うため、Visual Studio Build Tools は不要です。
+必要なもの (Visual Studio と GNU 版 MinGW は不要です):
+- [Rust](https://rustup.rs/) stable (1.95 以上) の GNU ツールチェーン (`stable-x86_64-pc-windows-gnu`)
+- [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases) の `llvm-mingw-<版>-ucrt-x86_64.zip` (CI は 20261215 を使用)。展開した `bin` を PATH に追加してください
+
+リンクは llvm-mingw の clang (lld) で行います (`.cargo/config.toml` の `linker`)。依存クレート (windows-link など) のために rustc がビルド中に作る Windows API の取り込みライブラリも、llvm-mingw の `llvm-dlltool.exe` を名前で指定して作ります。GNU のリンカー (ld) と LLVM の dlltool を組み合わせると、起動直後に落ちる exe ができるためです ([#38](https://github.com/JetContrail/2026_11_10_Rust_GUI_on_windows/issues/38))。
 
 ```powershell
 rustup self update                              # rustup を最新にする
@@ -31,7 +35,7 @@ rustup default stable-x86_64-pc-windows-gnu     # GNU ツールチェーンを�
 cargo build --release --locked
 ```
 
-`target\release\paint.exe` が生成されます。C ランタイムなどを静的リンクしているため、この exe 1 つをコピーするだけで動作します (MinGW の DLL も不要)。`rust-toolchain.toml` はツールチェーンを固定せず、`rustup default` で選んだものを使います。CI の成果物 (`paint-windows-x64`) からも取得できます。
+`target\release\paint.exe` が生成されます。C ランタイムなどを静的リンクし (MinGW-w64 のライブラリは rustup 同梱のものを使用)、この exe 1 つをコピーするだけで動作します (MinGW の DLL も不要)。`rust-toolchain.toml` はツールチェーンを固定せず、`rustup default` で選んだものを使います。CI の成果物 (`paint-windows-x64`) からも取得できます。
 
 ## 実行方法
 
@@ -95,7 +99,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked          # Unit / Integration / E2E
 cargo build --release --locked
-./scripts/check-gnu-exe.ps1              # GNU リンカーでリンクされ、ランタイム DLL 不要か (Windows)
+./scripts/check-gnu-exe.ps1              # MinGW-w64 ランタイム・lld でリンク・ランタイム DLL 不要か (Windows)
 ./scripts/smoke.ps1                      # 起動 3 秒以内・メモリ 500MB 以下 (Windows)
 ```
 

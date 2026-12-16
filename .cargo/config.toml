@@ -1,8 +1,18 @@
-# Windows (x86_64-pc-windows-gnu):
+# Windows (x86_64-pc-windows-gnu), linked with llvm-mingw's clang/lld (#38):
+# - linker: rustup's GNU ld cannot link the import libraries an LLVM dlltool
+#   produces correctly (paint.exe crashes at startup), and a GNU dlltool needs
+#   GNU as.exe, which rustup does not ship. llvm-mingw provides clang, lld and
+#   llvm-dlltool, which work together without any other MinGW install.
+# - dlltool: rustc builds raw-dylib import libraries with dlltool; name the
+#   LLVM one explicitly so a GNU MinGW elsewhere on PATH is never picked up.
 # - crt-static: link the C runtime and libgcc/winpthread statically so
 #   paint.exe runs standalone (no MinGW DLLs required on Windows 10/11).
-# - link-self-contained: always link with the GNU linker and MinGW-w64
-#   libraries bundled with the rustup toolchain (stable-x86_64-pc-windows-gnu),
-#   even when another MinGW (e.g. MSYS2 UCRT gcc) is on PATH.
+# - link-self-contained: link against the MinGW-w64 libraries and CRT objects
+#   bundled with the rustup toolchain (stable-x86_64-pc-windows-gnu).
 [target.x86_64-pc-windows-gnu]
-rustflags = ["-C", "target-feature=+crt-static", "-C", "link-self-contained=yes"]
+linker = "x86_64-w64-mingw32-clang"
+rustflags = [
+    "-C", "target-feature=+crt-static",
+    "-C", "link-self-contained=yes",
+    "-C", "dlltool=llvm-dlltool.exe",
+]
