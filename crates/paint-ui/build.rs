@@ -36,7 +36,7 @@ fn main() {
          このままビルドすると paint.exe が起動直後に 0xC0000005 で終了します (#38)。\n\
          次のどちらかでビルドしてください:\n\
          \x20 ./scripts/build.ps1\n\
-         \x20 $env:PATH = \"$(rustc --print sysroot)\\lib\\rustlib\\x86_64-pc-windows-gnu\\bin\\self-contained;$env:PATH\"\n\n\
+         \x20 PATH から llvm-mingw を外し、cargo clean してからビルドする\n\n\
          {} is not GNU binutils dlltool; the linked paint.exe would crash at startup.\n\
          Build with ./scripts/build.ps1 instead.\n",
         dlltool.display(),

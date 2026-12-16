@@ -33,7 +33,7 @@ cargo build --release --locked
 
 `target\release\paint.exe` が生成されます。C ランタイムなどを静的リンクしているため、この exe 1 つをコピーするだけで動作します (MinGW の DLL も不要)。`rust-toolchain.toml` はツールチェーンを固定せず、`rustup default` で選んだものを使います。CI の成果物 (`paint-windows-x64`) からも取得できます。
 
-**llvm-mingw などの別の MinGW が PATH の先頭にある場合:** `cargo build` はビルドを止め、案内を表示します。その環境のまま普通に cargo build すると、rustc が LLVM 版の `dlltool.exe` を使い、起動直後に落ちる exe ができてしまうためです ([#38](https://github.com/JetContrail/2026_11_10_Rust_GUI_on_windows/issues/38))。代わりに次のスクリプトでビルドしてください。rustup 同梱の GNU ツールを優先して `cargo build --release --locked` を実行します (`./scripts/build.ps1 test --workspace` のように cargo の引数も渡せます)。
+**llvm-mingw などの別の MinGW が PATH の先頭にある場合:** `cargo build` はビルドを止め、案内を表示します。その環境のまま普通に cargo build すると、rustc が LLVM 版の `dlltool.exe` を使い、起動直後に落ちる exe ができてしまうためです ([#38](https://github.com/JetContrail/2026_11_10_Rust_GUI_on_windows/issues/38))。代わりに次のスクリプトでビルドしてください。rustup 同梱の GNU の dlltool を指定して `cargo build --release --locked` を実行します (`./scripts/build.ps1 test --workspace` のように cargo の引数も渡せます)。PATH から llvm-mingw を外して普通に `cargo build` する場合は、先に一度 `cargo clean` してください。
 
 ```powershell
 ./scripts/build.ps1
