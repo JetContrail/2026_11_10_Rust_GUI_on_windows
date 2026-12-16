@@ -72,10 +72,14 @@ jobs:
         run: |
           Invoke-WebRequest "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/$env:LLVM_MINGW.zip" -OutFile llvm-mingw.zip
           Expand-Archive llvm-mingw.zip -DestinationPath C:\
-          "C:\$env:LLVM_MINGW\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          # Like a PC with only rustup + llvm-mingw: drop the runner's GNU MinGW
+          # installs (C:\mingw64, Strawberry) so no GNU as.exe/dlltool.exe is left.
+          $rest = $env:PATH -split ';' | Where-Object { $_ -and $_ -notmatch '^C:\\(mingw64|Strawberry)\\' }
+          "PATH=C:\$env:LLVM_MINGW\bin;$($rest -join ';')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Show tool resolution
         shell: pwsh
-        run: where.exe gcc ld dlltool
+        run: where.exe gcc ld dlltool as
+        continue-on-error: true
       - name: Plain cargo build must stop with guidance (#38)
         shell: pwsh
         run: |
