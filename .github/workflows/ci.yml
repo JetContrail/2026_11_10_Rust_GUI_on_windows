@@ -54,7 +54,7 @@ jobs:
           if-no-files-found: error
 
   windows-foreign-mingw:
-    name: GNU build with llvm-mingw on PATH (windows-latest)
+    name: GNU build with llvm-mingw first on PATH (windows-latest)
     runs-on: windows-latest
     timeout-minutes: 45
     env:
@@ -73,14 +73,20 @@ jobs:
           Invoke-WebRequest "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/$env:LLVM_MINGW.zip" -OutFile llvm-mingw.zip
           Expand-Archive llvm-mingw.zip -DestinationPath C:\
           "C:\$env:LLVM_MINGW\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-      - name: Show linker resolution
+      - name: Show tool resolution
         shell: pwsh
-        run: where.exe gcc x86_64-w64-mingw32-gcc ld
-      - name: cargo build --release
-        run: cargo build --release --locked
-      - name: Link command (diagnostic)
+        run: where.exe gcc ld dlltool
+      - name: Plain cargo build must stop with guidance (#38)
         shell: pwsh
-        run: cargo rustc --release --locked -p paint-ui --bin paint -- --print link-args -C link-arg=-v
+        run: |
+          $out = cargo build --release --locked 2>&1 | Out-String
+          if ($LASTEXITCODE -eq 0) { throw "build succeeded although an LLVM dlltool is first on PATH" }
+          if (-not $out.Contains("scripts/build.ps1")) { Write-Output $out; throw "build failed without the #38 guidance" }
+          Write-Output "OK: build stopped with guidance"
+          $global:LASTEXITCODE = 0
+      - name: Build with scripts/build.ps1
+        shell: pwsh
+        run: ./scripts/build.ps1
       - name: Check paint.exe is GNU-linked
         shell: pwsh
         run: ./scripts/check-gnu-exe.ps1
