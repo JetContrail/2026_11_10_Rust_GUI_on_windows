@@ -23,23 +23,19 @@ Windows 10 / 11 (64bit) 向けのお絵描きソフトです。Rust + [egui / ef
 
 ## ビルド方法
 
-必要なもの (Visual Studio は不要です):
-- [Rust](https://rustup.rs/) stable (1.95 以上) の GNU ツールチェーン (`stable-x86_64-pc-windows-gnu`)。リンクは Rust 同梱の GNU リンカーで行います
-- GNU 版の MinGW-w64。推奨は [MinGW-Builds](https://github.com/niXman/mingw-builds-binaries/releases) の `x86_64-<版>-release-posix-seh-msvcrt-<版>.7z` です (CI は 16.2.0-rt_v14-rev1 を使用)。展開した `mingw64\bin` を PATH に追加してください
+必要なもの (Visual Studio と GNU 版 MinGW は不要です):
+- [Rust](https://rustup.rs/) stable (1.95 以上) の GNU ツールチェーン (`stable-x86_64-pc-windows-gnu`)
+- [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases) の `llvm-mingw-<版>-ucrt-x86_64.zip` (CI は 20261215 を使用)。展開した `bin` を PATH に追加してください
 
-GNU 版 MinGW-w64 が必要なのは、依存クレート (windows-link など) のために rustc がビルド中に `dlltool` で Windows API の取り込みライブラリを作り、GNU の `dlltool` が同じフォルダーの GNU アセンブラー (`as.exe`) を呼ぶためです。rustup の GNU ツールチェーンには `as.exe` が含まれません。llvm-mingw は GNU 版の代わりになりません ([#38](https://github.com/JetContrail/2026_11_10_Rust_GUI_on_windows/issues/38))。
+リンクは llvm-mingw の clang (lld) で行います (`.cargo/config.toml` の `linker`)。依存クレート (windows-link など) のために rustc がビルド中に作る Windows API の取り込みライブラリも、llvm-mingw の `llvm-dlltool.exe` を名前で指定して作ります。GNU のリンカー (ld) と LLVM の dlltool を組み合わせると、起動直後に落ちる exe ができるためです ([#38](https://github.com/JetContrail/2026_11_10_Rust_GUI_on_windows/issues/38))。
 
 ```powershell
 rustup self update                              # rustup を最新にする
 rustup default stable-x86_64-pc-windows-gnu     # GNU ツールチェーンを既定にする (初回のみ)
-./scripts/build.ps1                             # cargo build --release --locked を実行
+cargo build --release --locked
 ```
 
-`target\release\paint.exe` が生成されます。C ランタイムなどを静的リンクしているため、この exe 1 つをコピーするだけで動作します (MinGW の DLL も不要)。`rust-toolchain.toml` はツールチェーンを固定せず、`rustup default` で選んだものを使います。CI の成果物 (`paint-windows-x64`) からも取得できます。
-
-`scripts/build.ps1` は PATH から GNU 版 MinGW-w64 の `dlltool.exe` (同じフォルダーに `as.exe` があるもの) を探し、llvm-mingw などが PATH の先にあってもそれを使ってビルドします。`./scripts/build.ps1 test --workspace` のように cargo の引数も渡せます。スクリプトの実行が無効になっている PC では `powershell -ExecutionPolicy Bypass -File scripts\build.ps1` で実行してください。
-
-GNU 版 MinGW-w64 の bin が PATH の先頭にあれば、`cargo build --release --locked` でもビルドできます。llvm-mingw の `dlltool.exe` が先に見つかる場合、`cargo build` は起動直後に落ちる exe を作らないようビルドを止めて案内を表示します。その状態で一度ビルドした場合は、PATH を直したあと `cargo clean` してください (`scripts/build.ps1` では不要です)。
+`target\release\paint.exe` が生成されます。C ランタイムなどを静的リンクし (MinGW-w64 のライブラリは rustup 同梱のものを使用)、この exe 1 つをコピーするだけで動作します (MinGW の DLL も不要)。`rust-toolchain.toml` はツールチェーンを固定せず、`rustup default` で選んだものを使います。CI の成果物 (`paint-windows-x64`) からも取得できます。
 
 ## 実行方法
 
@@ -103,7 +99,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked          # Unit / Integration / E2E
 cargo build --release --locked
-./scripts/check-gnu-exe.ps1              # GNU リンカーでリンクされ、ランタイム DLL 不要か (Windows)
+./scripts/check-gnu-exe.ps1              # MinGW-w64 ランタイム・lld でリンク・ランタイム DLL 不要か (Windows)
 ./scripts/smoke.ps1                      # 起動 3 秒以内・メモリ 500MB 以下 (Windows)
 ```
 

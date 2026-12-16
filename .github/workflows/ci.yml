@@ -24,13 +24,16 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Rust toolchain (stable-x86_64-pc-windows-gnu, GNU linker)
+      - name: Rust toolchain (stable-x86_64-pc-windows-gnu)
         shell: pwsh
         run: |
           rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal -c rustfmt -c clippy
           rustup default stable-x86_64-pc-windows-gnu
           $hostTriple = (rustc -vV | Select-String '^host: (.+)$').Matches[0].Groups[1].Value
           if ($hostTriple -ne 'x86_64-pc-windows-gnu') { throw "rustc host is $hostTriple, expected x86_64-pc-windows-gnu" }
+      - name: llvm-mingw (clang / lld linker)
+        shell: pwsh
+        run: ./scripts/install-llvm-mingw.ps1
       - uses: Swatinem/rust-cache@v2
       - name: cargo fmt
         run: cargo fmt --all -- --check
@@ -40,7 +43,7 @@ jobs:
         run: cargo test --workspace --locked
       - name: cargo build --release
         run: cargo build --release --locked
-      - name: Check paint.exe is GNU-linked (no MSVC / MinGW runtime DLLs)
+      - name: Check paint.exe (MinGW-w64 runtime, lld, no runtime DLLs)
         shell: pwsh
         run: ./scripts/check-gnu-exe.ps1
       - name: Release smoke test (startup <= 3 s, memory <= 500 MB)
@@ -52,76 +55,6 @@ jobs:
           name: paint-windows-x64
           path: target/release/paint.exe
           if-no-files-found: error
-
-  windows-foreign-mingw:
-    name: GNU build with llvm-mingw first on PATH (windows-latest)
-    runs-on: windows-latest
-    timeout-minutes: 45
-    env:
-      LLVM_MINGW: llvm-mingw-20261215-ucrt-x86_64
-      MINGW_BUILDS: 16.2.0
-      MINGW_BUILDS_RT: rt_v14-rev1
-    steps:
-      - uses: actions/checkout@v4
-      - name: Rust toolchain (stable-x86_64-pc-windows-gnu, GNU linker)
-        shell: pwsh
-        run: |
-          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
-          rustup default stable-x86_64-pc-windows-gnu
-          rustc -vV
-      - name: Put llvm-mingw (UCRT) first on PATH
-        shell: pwsh
-        run: |
-          Invoke-WebRequest "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/$env:LLVM_MINGW.zip" -OutFile llvm-mingw.zip
-          Expand-Archive llvm-mingw.zip -DestinationPath C:\
-          # Like a PC with only rustup + llvm-mingw: drop the runner's GNU MinGW
-          # installs (C:\mingw64, Strawberry) so no GNU as.exe/dlltool.exe is left.
-          $rest = $env:PATH -split ';' | Where-Object { $_ -and $_ -notmatch '^C:\\(mingw64|Strawberry)\\' }
-          "PATH=C:\$env:LLVM_MINGW\bin;$($rest -join ';')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Show tool resolution
-        shell: pwsh
-        run: where.exe gcc ld dlltool as
-        continue-on-error: true
-      - name: Plain cargo build must stop with guidance (#38)
-        shell: pwsh
-        run: |
-          $out = cargo build --release --locked 2>&1 | Out-String
-          if ($LASTEXITCODE -eq 0) { throw "build succeeded although an LLVM dlltool is first on PATH" }
-          if (-not $out.Contains("scripts/build.ps1")) { Write-Output $out; throw "build failed without the #38 guidance" }
-          Write-Output "OK: build stopped with guidance"
-          $global:LASTEXITCODE = 0
-      - name: scripts/build.ps1 must ask for GNU MinGW-w64 when as.exe is missing
-        shell: pwsh
-        run: |
-          try { ./scripts/build.ps1; $msg = "" } catch { $msg = $_.Exception.Message }
-          if (-not $msg.Contains("mingw-builds-binaries")) { throw "build.ps1 did not stop with the MinGW-Builds guidance: '$msg'" }
-          Write-Output "OK: $msg"
-          $global:LASTEXITCODE = 0
-      - name: Install GNU MinGW-w64 (MinGW-Builds) after llvm-mingw on PATH
-        shell: pwsh
-        run: |
-          $asset = "x86_64-$env:MINGW_BUILDS-release-posix-seh-msvcrt-$($env:MINGW_BUILDS_RT).7z"
-          Invoke-WebRequest "https://github.com/niXman/mingw-builds-binaries/releases/download/$env:MINGW_BUILDS-$env:MINGW_BUILDS_RT/$asset" -OutFile mingw-builds.7z
-          7z x mingw-builds.7z -oC:\mingw-builds | Out-Null
-          "PATH=$env:PATH;C:\mingw-builds\mingw64\bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Show tool resolution (after MinGW-Builds)
-        shell: pwsh
-        run: where.exe dlltool as
-      - name: Build with scripts/build.ps1
-        shell: pwsh
-        run: ./scripts/build.ps1
-      - name: Check paint.exe is GNU-linked
-        shell: pwsh
-        run: ./scripts/check-gnu-exe.ps1
-      - name: Release smoke test
-        shell: pwsh
-        run: ./scripts/smoke.ps1
-      - name: Upload paint.exe
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: paint-windows-x64-llvm-mingw-path
-          path: target/release/paint.exe
 
   linux:
     name: Lint & Test (ubuntu-latest)
