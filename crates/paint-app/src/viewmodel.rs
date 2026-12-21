@@ -74,8 +74,13 @@ struct CopiedImage {
 impl CopiedImage {
     /// `true` when `other` is this image read back from the system
     /// clipboard. Only opaque pixels are compared because the clipboard may
-    /// drop or premultiply alpha.
+    /// drop or premultiply alpha; an image without opaque pixels must match
+    /// exactly.
     fn matches(&self, other: &RasterImage) -> bool {
+        let pixels = self.image.pixels().as_chunks::<4>().0;
+        if !pixels.iter().any(|p| p[3] == 255) {
+            return *self.image == *other;
+        }
         self.image.size() == other.size()
             && self
                 .image
@@ -1279,6 +1284,24 @@ mod tests {
             image,
             crop(&drawn, PixelRect::new(0, 0, 60, 40)).unwrap(),
             "copy matches the committed layer"
+        );
+    }
+
+    #[test]
+    fn copy_without_opaque_pixels_does_not_match_other_images() {
+        let (mut vm, _) = vm();
+        select(&mut vm, (0.0, 0.0), (4.0, 4.0));
+        let empty = vm.copy_selection().unwrap().unwrap();
+        let blue = Color::rgb(0, 0, 255);
+        let external = RasterImage::filled(empty.size(), blue);
+        vm.paste_image(external, (30, 20)).unwrap();
+        assert_eq!(pixel(&vm, 30, 20), blue, "external image at fallback");
+        assert_eq!(vm.selection(), Some(PixelRect::new(30, 20, 4, 4)));
+        vm.paste_image(empty, (50, 40)).unwrap();
+        assert_eq!(
+            vm.selection(),
+            Some(PixelRect::new(0, 0, 4, 4)),
+            "same image"
         );
     }
 }
