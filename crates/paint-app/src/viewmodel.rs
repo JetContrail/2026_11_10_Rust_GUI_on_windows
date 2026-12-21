@@ -6,9 +6,9 @@ use std::sync::Arc;
 use paint_domain::ports::PersistenceError;
 use paint_domain::{
     CanvasSize, Color, DEFAULT_HISTORY_LIMIT, Document, DomainError, DrawOp, EditCommand, History,
-    LayerContent, LayerId, PixelRect, Point, StrokeWidth, TextSize, Underlay,
+    LayerContent, LayerId, PixelRect, Point, RasterImage, StrokeWidth, TextSize, Underlay,
 };
-use paint_engine::{FontLibrary, LayerCache, RenderOptions, compose_visible};
+use paint_engine::{FontLibrary, LayerCache, RenderOptions, compose_visible, crop};
 use paint_tools::{ToolController, ToolEvent, ToolKind, ToolSettings};
 
 use crate::Services;
@@ -63,6 +63,31 @@ pub struct TextDraft {
     pub text: String,
 }
 
+/// The image of the last cut / copy and where it was taken from.
+#[derive(Debug, Clone)]
+struct CopiedImage {
+    image: Arc<RasterImage>,
+    x: u32,
+    y: u32,
+}
+
+impl CopiedImage {
+    /// `true` when `other` is this image read back from the system
+    /// clipboard. Only opaque pixels are compared because the clipboard may
+    /// drop or premultiply alpha.
+    fn matches(&self, other: &RasterImage) -> bool {
+        self.image.size() == other.size()
+            && self
+                .image
+                .pixels()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(other.pixels().as_chunks::<4>().0)
+                .all(|(a, b)| a[3] < 255 || a[..3] == b[..3])
+    }
+}
+
 /// The ViewModel of the main window.
 #[derive(Debug)]
 pub struct PaintViewModel {
@@ -83,6 +108,9 @@ pub struct PaintViewModel {
     text_draft: Option<TextDraft>,
     text_font: String,
     text_size: TextSize,
+    copied: Option<CopiedImage>,
+    /// Content being moved with the right button (taken when the move starts).
+    move_image: Option<Arc<RasterImage>>,
 }
 
 impl PaintViewModel {
@@ -111,6 +139,8 @@ impl PaintViewModel {
             text_draft: None,
             text_font: DEFAULT_FONT.to_owned(),
             text_size: TextSize::default(),
+            copied: None,
+            move_image: None,
         };
         vm.rebuild_all_caches();
         vm
@@ -153,7 +183,7 @@ impl PaintViewModel {
         self.tools.settings()
     }
 
-    pub const fn selection(&self) -> Option<PixelRect> {
+    pub fn selection(&self) -> Option<PixelRect> {
         self.tools.selection()
     }
 
@@ -345,6 +375,78 @@ impl PaintViewModel {
         let _ = self.tools.clear_selection();
     }
 
+    // ----- cut / copy / paste and moving the selection -----
+
+    /// Right button pressed at `p`: starts moving the selected drawing
+    /// content when `p` is inside the selection (then dragged / released
+    /// with [`Self::pointer_dragged`] / [`Self::pointer_released`]).
+    /// Returns whether a move started.
+    pub fn secondary_pressed(&mut self, p: Point) -> Result<bool, AppError> {
+        if self.text_draft.is_some() || self.tools.is_active() {
+            return Ok(false);
+        }
+        let events = self.tools.secondary_press(p, self.canvas());
+        self.apply_tool_events(events)?;
+        Ok(self.tools.is_active())
+    }
+
+    /// Ctrl+C: the selected pixels of the drawing layer (`None` without a
+    /// selection). The image and its position are remembered so that
+    /// pasting it back puts it at the same place.
+    pub fn copy_selection(&mut self) -> Option<RasterImage> {
+        let events = self.tools.cancel();
+        let _ = self.apply_tool_events(events);
+        let rect = self.selection().filter(|r| !r.is_empty())?;
+        let cache = self.caches.get_mut(&Document::DRAWING_LAYER)?;
+        cache.clear_preview();
+        let image = crop(cache.raster(), rect);
+        self.refresh_text_preview();
+        let image = image?;
+        self.copied = Some(CopiedImage {
+            image: Arc::new(image.clone()),
+            x: rect.x,
+            y: rect.y,
+        });
+        Some(image)
+    }
+
+    /// Ctrl+X: copies the selection, then makes it transparent (one undo
+    /// step). The selection is kept. `Ok(None)` without a selection.
+    pub fn cut_selection(&mut self) -> Result<Option<RasterImage>, AppError> {
+        self.commit_text()?;
+        let Some(image) = self.copy_selection() else {
+            return Ok(None);
+        };
+        if let Some(event) = self.tools.delete_selection() {
+            self.apply_tool_events(vec![event])?;
+        }
+        Ok(Some(image))
+    }
+
+    /// Ctrl+V: draws `image` on the drawing layer (one undo step) and
+    /// selects the pasted area. The image of the last cut / copy goes back
+    /// to its original position; other images go to `fallback` (the top-left
+    /// of the visible area). Parts outside the canvas are clipped.
+    pub fn paste_image(
+        &mut self,
+        image: RasterImage,
+        fallback: (i32, i32),
+    ) -> Result<(), AppError> {
+        self.commit_text()?;
+        let events = self.tools.cancel();
+        self.apply_tool_events(events)?;
+        let (image, x, y) = match &self.copied {
+            Some(c) if c.matches(&image) => (Arc::clone(&c.image), c.x as i32, c.y as i32),
+            _ => (Arc::new(image), fallback.0, fallback.1),
+        };
+        let area = PixelRect::new(0, 0, image.width(), image.height());
+        self.commit(Document::DRAWING_LAYER, DrawOp::Image { x, y, image })?;
+        let events = self
+            .tools
+            .select(Some(area.translated(x, y, self.canvas())));
+        self.apply_tool_events(events.into_iter().collect())
+    }
+
     // ----- layers -----
 
     pub fn set_layer_visible(&mut self, id: LayerId, visible: bool) -> Result<(), AppError> {
@@ -362,7 +464,9 @@ impl PaintViewModel {
             self.redo_states.push(state);
         }
         match command {
-            EditCommand::AddOp { layer, .. } => self.rebuild_cache(layer),
+            EditCommand::AddOp { layer, .. } | EditCommand::AddOps { layer, .. } => {
+                self.rebuild_cache(layer);
+            }
             EditCommand::ReplaceUnderlay { .. } => self.rebuild_all_caches(),
         }
         Ok(true)
@@ -380,6 +484,13 @@ impl PaintViewModel {
             EditCommand::AddOp { layer, op } => {
                 if let Some(cache) = self.caches.get_mut(&layer) {
                     cache.commit(&op);
+                }
+            }
+            EditCommand::AddOps { layer, ops } => {
+                if let Some(cache) = self.caches.get_mut(&layer) {
+                    for op in &ops {
+                        cache.commit(op);
+                    }
                 }
             }
             EditCommand::ReplaceUnderlay { .. } => self.rebuild_all_caches(),
@@ -477,12 +588,24 @@ impl PaintViewModel {
                     }
                 }
                 ToolEvent::CancelPreview => {
+                    self.move_image = None;
                     if let Some(cache) = self.caches.get_mut(&layer) {
                         cache.clear_preview();
                     }
                 }
                 ToolEvent::Commit(op) => self.commit(layer, op)?,
                 ToolEvent::Selection(_) => {}
+                ToolEvent::MovePreview { from, dx, dy } => {
+                    let ops = self.move_ops(from, dx, dy);
+                    if let Some(cache) = self.caches.get_mut(&layer) {
+                        cache.set_preview_ops(&ops);
+                    }
+                }
+                ToolEvent::MoveCommit { from, dx, dy } => {
+                    let ops = self.move_ops(from, dx, dy);
+                    self.move_image = None;
+                    self.commit_ops(layer, ops)?;
+                }
             }
         }
         Ok(())
@@ -497,6 +620,52 @@ impl PaintViewModel {
             match result {
                 Ok(()) => cache.commit(&op),
                 Err(_) => cache.clear_preview(),
+            }
+        }
+        result
+    }
+
+    /// Operations moving the drawing content of `from` by `(dx, dy)`. The
+    /// content is taken from the committed pixels when the move starts.
+    fn move_ops(&mut self, from: PixelRect, dx: i32, dy: i32) -> Vec<DrawOp> {
+        let image = match &self.move_image {
+            Some(image) => Arc::clone(image),
+            None => {
+                let Some(cache) = self.caches.get_mut(&Document::DRAWING_LAYER) else {
+                    return Vec::new();
+                };
+                cache.clear_preview();
+                let Some(image) = crop(cache.raster(), from).map(Arc::new) else {
+                    return Vec::new();
+                };
+                self.move_image = Some(Arc::clone(&image));
+                image
+            }
+        };
+        vec![
+            DrawOp::ClearRect { rect: from },
+            DrawOp::Image {
+                x: from.x as i32 + dx,
+                y: from.y as i32 + dy,
+                image,
+            },
+        ]
+    }
+
+    fn commit_ops(&mut self, layer: LayerId, ops: Vec<DrawOp>) -> Result<(), AppError> {
+        if ops.is_empty() {
+            return Ok(());
+        }
+        let result = self.execute(EditCommand::AddOps {
+            layer,
+            ops: ops.clone(),
+        });
+        if let Some(cache) = self.caches.get_mut(&layer) {
+            cache.clear_preview();
+            if result.is_ok() {
+                for op in &ops {
+                    cache.commit(op);
+                }
             }
         }
         result
@@ -941,5 +1110,140 @@ mod tests {
         assert!(vm.font_families().is_empty());
         assert_eq!(vm.text_font(), DEFAULT_FONT);
         assert_eq!(vm.text_size(), TextSize::default());
+    }
+
+    fn select(vm: &mut PaintViewModel, from: (f32, f32), to: (f32, f32)) {
+        vm.select_tool(ToolKind::Select);
+        line(vm, from, to);
+    }
+
+    /// A red 8px dot centered on (10, 10).
+    fn red_dot(vm: &mut PaintViewModel) {
+        vm.set_pen_width(StrokeWidth::Px8);
+        line(vm, (10.0, 10.0), (10.0, 10.0));
+        assert_eq!(pixel(vm, 10, 10), RED);
+    }
+
+    #[test]
+    fn copy_cut_and_paste_back_to_the_original_place() {
+        let (mut vm, _) = vm();
+        red_dot(&mut vm);
+        select(&mut vm, (5.0, 5.0), (20.0, 20.0));
+        let image = vm.copy_selection().unwrap();
+        assert_eq!(image.size(), CanvasSize::new(15, 15).unwrap());
+        assert_eq!(image.pixel(5, 5), Some(RED));
+        assert_eq!(vm.undo_len(), 1, "copy does not edit");
+
+        assert_eq!(vm.cut_selection().unwrap(), Some(image.clone()));
+        assert_eq!(vm.undo_len(), 2);
+        assert_eq!(pixel(&vm, 10, 10), Color::TRANSPARENT);
+        assert_eq!(vm.selection(), Some(PixelRect::new(5, 5, 15, 15)));
+
+        vm.clear_selection();
+        vm.paste_image(image, (40, 30)).unwrap();
+        assert_eq!(vm.undo_len(), 3);
+        assert_eq!(pixel(&vm, 10, 10), RED, "pasted at the copied position");
+        assert_eq!(vm.selection(), Some(PixelRect::new(5, 5, 15, 15)));
+
+        assert!(vm.undo().unwrap());
+        assert_eq!(pixel(&vm, 10, 10), Color::TRANSPARENT);
+        assert!(vm.undo().unwrap());
+        assert_eq!(pixel(&vm, 10, 10), RED, "cut undone");
+    }
+
+    #[test]
+    fn clipboard_round_trip_without_alpha_still_matches_the_copy() {
+        let (mut vm, _) = vm();
+        red_dot(&mut vm);
+        select(&mut vm, (5.0, 5.0), (20.0, 20.0));
+        let image = vm.copy_selection().unwrap();
+        // Clipboards without alpha turn transparent pixels opaque black.
+        let opaque: Vec<u8> = image
+            .pixels()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect();
+        let opaque = RasterImage::from_rgba(image.size(), opaque).unwrap();
+        vm.cut_selection().unwrap();
+        vm.paste_image(opaque, (40, 30)).unwrap();
+        assert_eq!(pixel(&vm, 10, 10), RED);
+        assert_eq!(pixel(&vm, 6, 6), Color::TRANSPARENT, "copied alpha kept");
+    }
+
+    #[test]
+    fn external_image_is_pasted_at_fallback_and_clipped() {
+        let (mut vm, _) = vm();
+        let blue = Color::rgb(0, 0, 255);
+        let image = RasterImage::filled(CanvasSize::new(10, 4).unwrap(), blue);
+        vm.paste_image(image.clone(), (60, 2)).unwrap();
+        assert_eq!(pixel(&vm, 60, 2), blue);
+        assert_eq!(pixel(&vm, 63, 5), blue);
+        assert_eq!(vm.selection(), Some(PixelRect::new(60, 2, 4, 4)));
+        assert_eq!(vm.undo_len(), 1);
+        assert_eq!(vm.canvas(), CANVAS, "canvas size unchanged");
+    }
+
+    #[test]
+    fn cut_and_copy_without_selection_do_nothing() {
+        let (mut vm, _) = vm();
+        red_dot(&mut vm);
+        assert_eq!(vm.copy_selection(), None);
+        assert_eq!(vm.cut_selection().unwrap(), None);
+        assert_eq!(vm.undo_len(), 1);
+    }
+
+    #[test]
+    fn right_drag_moves_selection_as_one_undo_step() {
+        let (mut vm, _) = vm();
+        red_dot(&mut vm);
+        select(&mut vm, (5.0, 5.0), (16.0, 16.0));
+        vm.select_tool(ToolKind::Pen);
+        assert!(
+            !vm.secondary_pressed(Point::new(40.0, 40.0)).unwrap(),
+            "outside"
+        );
+        assert!(vm.secondary_pressed(Point::new(8.0, 8.0)).unwrap());
+        vm.pointer_dragged(Point::new(28.0, 18.0)).unwrap();
+        assert_eq!(pixel(&vm, 30, 20), RED, "preview at destination");
+        assert_eq!(pixel(&vm, 10, 10), Color::TRANSPARENT, "source cleared");
+        assert_eq!(vm.selection(), Some(PixelRect::new(25, 15, 11, 11)));
+        assert_eq!(ops(&vm), 1);
+        vm.pointer_released(Point::new(28.0, 18.0)).unwrap();
+        assert_eq!(ops(&vm), 3);
+        assert_eq!(vm.undo_len(), 2);
+        assert_eq!(pixel(&vm, 30, 20), RED);
+        assert_eq!(pixel(&vm, 10, 10), Color::TRANSPARENT);
+        assert_eq!(vm.selection(), Some(PixelRect::new(25, 15, 11, 11)));
+
+        // A second move uses the moved content.
+        assert!(vm.secondary_pressed(Point::new(30.0, 20.0)).unwrap());
+        vm.pointer_released(Point::new(20.0, 20.0)).unwrap();
+        assert_eq!(pixel(&vm, 20, 20), RED);
+        assert_eq!(pixel(&vm, 30, 20), Color::TRANSPARENT);
+
+        assert!(vm.undo().unwrap());
+        assert_eq!(pixel(&vm, 30, 20), RED);
+        assert!(vm.undo().unwrap());
+        assert_eq!(pixel(&vm, 10, 10), RED);
+        assert_eq!(pixel(&vm, 30, 20), Color::TRANSPARENT);
+        assert!(vm.redo().unwrap());
+        assert_eq!(pixel(&vm, 30, 20), RED);
+        assert_eq!(pixel(&vm, 10, 10), Color::TRANSPARENT);
+    }
+
+    #[test]
+    fn cancelled_move_restores_the_content() {
+        let (mut vm, _) = vm();
+        red_dot(&mut vm);
+        select(&mut vm, (5.0, 5.0), (16.0, 16.0));
+        assert!(vm.secondary_pressed(Point::new(8.0, 8.0)).unwrap());
+        vm.pointer_dragged(Point::new(28.0, 18.0)).unwrap();
+        vm.cancel_gesture();
+        assert_eq!(pixel(&vm, 10, 10), RED);
+        assert_eq!(pixel(&vm, 30, 20), Color::TRANSPARENT);
+        assert_eq!(vm.undo_len(), 1);
+        assert_eq!(vm.selection(), Some(PixelRect::new(5, 5, 11, 11)));
     }
 }

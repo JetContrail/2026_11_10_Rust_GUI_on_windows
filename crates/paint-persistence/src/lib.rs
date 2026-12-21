@@ -11,6 +11,7 @@ mod system_fonts;
 
 pub use image_io::{FileImageImporter, PngExporter, decode_image, encode_png};
 pub use project::{
-    FORMAT_ID, FORMAT_VERSION, JsonProjectStore, PROJECT_EXTENSION, decode_project, encode_project,
+    FORMAT_ID, FORMAT_VERSION, JsonProjectStore, MIN_FORMAT_VERSION, PROJECT_EXTENSION,
+    decode_project, encode_project,
 };
 pub use system_fonts::SystemFontSource;

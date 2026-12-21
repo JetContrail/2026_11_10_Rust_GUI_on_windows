@@ -3,12 +3,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)] // test helpers outside #[test] fns
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use paint_app::ExportMode;
-use paint_ui::{FileDialogs, PaintApp, default_view_model, install_system_fonts};
+use paint_domain::{CanvasSize, Color, PixelRect, RasterImage};
+use paint_ui::{FileDialogs, ImageClipboard, PaintApp, default_view_model, install_system_fonts};
 
 #[derive(Debug)]
 struct FakeDialogs {
@@ -31,12 +33,31 @@ impl FileDialogs for FakeDialogs {
     }
 }
 
+/// In-memory stand-in for the system clipboard.
+#[derive(Debug, Clone, Default)]
+struct FakeClipboard(Arc<Mutex<Option<RasterImage>>>);
+
+impl ImageClipboard for FakeClipboard {
+    fn get_image(&mut self) -> Result<Option<RasterImage>, String> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+    fn set_image(&mut self, image: &RasterImage) -> Result<(), String> {
+        *self.0.lock().unwrap() = Some(image.clone());
+        Ok(())
+    }
+}
+
 fn launch(dir: &Path) -> Harness<'static, PaintApp> {
+    launch_with_clipboard(dir, FakeClipboard::default())
+}
+
+fn launch_with_clipboard(dir: &Path, clipboard: FakeClipboard) -> Harness<'static, PaintApp> {
     let dialogs = FakeDialogs {
         project: dir.join("e2e.paint"),
         png: dir.join("e2e.png"),
     };
-    let app = PaintApp::new(default_view_model(), Box::new(dialogs));
+    let app =
+        PaintApp::new(default_view_model(), Box::new(dialogs)).with_clipboard(Box::new(clipboard));
     let mut harness = Harness::builder()
         .with_size([1280.0, 800.0])
         .allow_missing_glyphs()
@@ -343,4 +364,132 @@ fn font_selection_window_changes_the_text_font() {
     h.run();
     assert_eq!(h.state().view_model().text_font(), name);
     assert!(h.query_by_label("OK").is_none(), "window closed");
+}
+
+fn right_drag(h: &mut Harness<'_, PaintApp>, from: (f32, f32), to: (f32, f32)) {
+    let (from, to) = (screen(h, from.0, from.1), screen(h, to.0, to.1));
+    let button = |h: &mut Harness<'_, PaintApp>, pos, pressed| {
+        h.event(Event::PointerButton {
+            pos,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        h.run();
+    };
+    h.event(Event::PointerMoved(from));
+    h.run();
+    button(h, from, true);
+    h.event(Event::PointerMoved(to));
+    h.run();
+    button(h, to, false);
+}
+
+fn drawing_alpha(h: &Harness<'_, PaintApp>, x: u32, y: u32) -> u8 {
+    h.state()
+        .view_model()
+        .render_export(ExportMode::DrawingOnly)
+        .pixel(x, y)
+        .unwrap()
+        .a
+}
+
+fn is_disabled(h: &Harness<'_, PaintApp>, label: &str) -> bool {
+    h.get_by_label(label).accesskit_node().is_disabled()
+}
+
+#[test]
+fn cut_copy_paste_and_right_drag_move() {
+    let dir = tempfile::tempdir().unwrap();
+    let clipboard = FakeClipboard::default();
+    let mut h = launch_with_clipboard(dir.path(), clipboard.clone());
+    stroke(&mut h, &[(20.0, 50.0), (150.0, 50.0)]);
+
+    // Edit menu: cut / copy need a selection.
+    h.get_by_label("編集").click();
+    h.run();
+    assert!(is_disabled(&h, "切り取り (Ctrl+X)"));
+    assert!(is_disabled(&h, "コピー (Ctrl+C)"));
+    assert!(!is_disabled(&h, "貼り付け (Ctrl+V)"));
+    h.key_press(Key::Escape);
+    h.run();
+
+    h.get_by_label("範囲選択").click();
+    h.run();
+    stroke(&mut h, &[(0.0, 0.0), (200.0, 100.0)]);
+    h.get_by_label("選択範囲: 右ドラッグで移動");
+
+    // Ctrl+C (the platform layer sends Event::Copy).
+    h.event(Event::Copy);
+    h.run();
+    assert_eq!(h.state().message(), "コピーしました");
+    let copied = clipboard.0.lock().unwrap().clone().unwrap();
+    assert_eq!(copied.size(), CanvasSize::new(200, 100).unwrap());
+    assert_eq!(h.state().view_model().undo_len(), 1);
+
+    // Ctrl+X from the Edit menu.
+    h.get_by_label("編集").click();
+    h.run();
+    h.get_by_label("切り取り (Ctrl+X)").click();
+    h.run();
+    assert_eq!(h.state().message(), "切り取りました");
+    assert_eq!(drawing_alpha(&h, 80, 50), 0);
+    assert_eq!(h.state().view_model().undo_len(), 2);
+
+    // Ctrl+V puts the cut content back at its original position.
+    ctrl(&mut h, Key::V);
+    assert_eq!(h.state().message(), "貼り付けました");
+    assert!(drawing_alpha(&h, 80, 50) > 0);
+    assert_eq!(
+        h.state().view_model().selection(),
+        Some(PixelRect::new(0, 0, 200, 100))
+    );
+
+    // Right-drag outside the selection does nothing.
+    right_drag(&mut h, (300.0, 300.0), (400.0, 400.0));
+    assert_eq!(h.state().view_model().undo_len(), 3);
+
+    // Right-drag inside moves it (one undo step).
+    right_drag(&mut h, (100.0, 50.0), (100.0, 250.0));
+    assert_eq!(h.state().view_model().undo_len(), 4);
+    assert_eq!(drawing_alpha(&h, 80, 50), 0, "source is transparent");
+    assert!(drawing_alpha(&h, 80, 250) > 0);
+    assert_eq!(
+        h.state().view_model().selection(),
+        Some(PixelRect::new(0, 200, 200, 100))
+    );
+    ctrl(&mut h, Key::Z);
+    assert!(drawing_alpha(&h, 80, 50) > 0);
+    assert_eq!(drawing_alpha(&h, 80, 250), 0);
+}
+
+#[test]
+fn paste_external_image_at_visible_top_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let clipboard = FakeClipboard::default();
+    let mut h = launch_with_clipboard(dir.path(), clipboard.clone());
+    ctrl(&mut h, Key::V);
+    assert_eq!(h.state().message(), "クリップボードに画像がありません");
+    assert_eq!(h.state().view_model().undo_len(), 0);
+
+    let blue = Color::rgb(0, 0, 255);
+    *clipboard.0.lock().unwrap() = Some(RasterImage::filled(CanvasSize::new(3, 2).unwrap(), blue));
+    ctrl(&mut h, Key::V);
+    let image = h
+        .state()
+        .view_model()
+        .render_export(ExportMode::DrawingOnly);
+    assert_eq!(image.pixel(0, 0), Some(blue));
+    assert_eq!(image.pixel(2, 1), Some(blue));
+    assert_eq!(
+        h.state().view_model().selection(),
+        Some(PixelRect::new(0, 0, 3, 2))
+    );
+
+    // Copy without a selection reports it and keeps the clipboard.
+    h.key_press(Key::Escape);
+    h.run();
+    ctrl(&mut h, Key::C);
+    assert_eq!(h.state().message(), "範囲が選択されていません");
+    assert!(clipboard.0.lock().unwrap().is_some());
 }

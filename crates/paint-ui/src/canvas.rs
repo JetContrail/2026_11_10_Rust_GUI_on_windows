@@ -23,7 +23,11 @@ pub(crate) struct CanvasView {
     underlay: Option<(u64, TextureHandle)>,
     drawing: Option<TextureHandle>,
     drawing_active: bool,
+    /// The selected content is being moved with the right button.
+    moving_active: bool,
     panning: bool,
+    /// Visible part of the canvas area (scroll viewport) on screen.
+    view_rect: Option<Rect>,
     pub(crate) cursor: Option<Point>,
     pub(crate) screen_rect: Option<Rect>,
 }
@@ -66,6 +70,16 @@ impl CanvasView {
         Some(rect.min + Vec2::new(p.x, p.y) * self.zoom)
     }
 
+    /// Canvas pixel at the top-left of the visible area (where images from
+    /// other applications are pasted).
+    pub(crate) fn visible_origin(&self) -> (i32, i32) {
+        self.view_rect
+            .and_then(|r| self.to_canvas(r.min))
+            .map_or((0, 0), |p| {
+                (p.x.max(0.0).ceil() as i32, p.y.max(0.0).ceil() as i32)
+            })
+    }
+
     pub(crate) fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -87,6 +101,7 @@ impl CanvasView {
             result = self.handle_pointer(ui, &response, vm);
             response.hovered()
         });
+        self.view_rect = Some(output.inner_rect);
         let offset = output.state.clamped_offset();
         if output.inner {
             self.handle_zoom(ui, offset, output.inner_rect);
@@ -141,14 +156,31 @@ impl CanvasView {
                 i.modifiers.shift,
             )
         });
+        let (secondary_pressed, secondary_down) =
+            ui.input(|i| (i.pointer.secondary_pressed(), i.pointer.secondary_down()));
         vm.set_shift(shift);
+        let active = self.drawing_active || self.moving_active;
         self.cursor = pos
-            .filter(|_| response.hovered() || self.drawing_active)
+            .filter(|_| response.hovered() || active)
             .and_then(|p| self.to_canvas(p));
         let Some(p) = pos.and_then(|p| self.to_canvas(p)) else {
             return Ok(());
         };
-        let result = if pressed && response.hovered() {
+        if self.moving_active {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+        let result = if self.moving_active {
+            // Right-button drag of the selected content (#40).
+            if secondary_down {
+                vm.pointer_dragged(p)
+            } else {
+                self.moving_active = false;
+                vm.pointer_released(p)
+            }
+        } else if secondary_pressed && response.hovered() && !self.drawing_active {
+            vm.secondary_pressed(p)
+                .map(|moving| self.moving_active = moving)
+        } else if pressed && response.hovered() {
             self.drawing_active = true;
             vm.pointer_pressed(p)
         } else if self.drawing_active && released {

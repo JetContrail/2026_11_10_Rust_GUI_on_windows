@@ -50,10 +50,14 @@ Document
 
 DrawOp = Stroke { color, width, points }    … ペン / 点 / 直線
        | Erase  { width, points }           … 通常消しゴム
-       | ClearRect { rect }                 … 範囲消去
+       | ClearRect { rect }                 … 範囲消去 / 切り取り / 移動元
+       | Text { text, origin, size, color, font }
+       | Image { x, y, image }              … 貼り付け / 移動先 (はみ出た部分は描画しない)
 
 History { undo: VecDeque<EditCommand>, redo: Vec<EditCommand>, limit }
-EditCommand = AddOp { layer, op } | ReplaceUnderlay { before, after }
+EditCommand = AddOp { layer, op }
+            | AddOps { layer, ops }          … 複数操作を 1 回の Undo 単位で追加 (選択範囲の移動)
+            | ReplaceUnderlay { before, after }
 ```
 
 - 描画内容は **描画操作 (ベクタ) の列** として保持する。これにより `.paint` に色・線幅情報をそのまま保存でき、Undo は操作の取り消しだけで済み (画像スナップショット不要でメモリ効率が良い)、将来の SVG/PDF 出力にも流用できる
@@ -77,6 +81,13 @@ sequenceDiagram
     VM->>E: commit(op)
     V->>V: 変更領域のみテクスチャ部分更新
 ```
+
+### 切り取り・コピー・貼り付けと移動 (#40)
+
+- 切り取り = コピー + `ClearRect`、貼り付け = `Image`、右ドラッグでの移動 = `AddOps [ClearRect(移動元), Image(移動先)]`。いずれも 1 回の Undo 単位
+- 右ドラッグは `ToolController` の `Moving` ジェスチャー (`MovePreview` / `MoveCommit` イベント)。移動する画像は、移動開始時に描画レイヤーのキャッシュから切り出す
+- クリップボードは `paint-ui` の `ImageClipboard` trait で抽象化し、本番は `SystemClipboard` (arboard、Windows クリップボード)、E2E テストはメモリ上の偽物を使う。ViewModel はクリップボードに依存しない
+- 最後にコピーした画像と位置を ViewModel が覚えておき、クリップボードから戻ってきた画像が同じなら元の位置に貼り付ける (透明度はクリップボードで失われることがあるため、不透明な画素の色だけで比較)。他のアプリの画像は表示中の左上に貼り付ける
 
 ## 5. エラー処理とクラッシュ対策
 

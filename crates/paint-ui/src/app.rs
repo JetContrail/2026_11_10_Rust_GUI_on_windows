@@ -6,6 +6,7 @@ use paint_tools::ToolKind;
 
 use crate::FileDialogs;
 use crate::canvas::CanvasView;
+use crate::clipboard::{ImageClipboard, SystemClipboard};
 use crate::text_ui::{FontPicker, TextInput, text_settings};
 
 pub const APP_TITLE: &str = "Rust Paint";
@@ -14,6 +15,9 @@ const OPEN_IMAGE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, K
 const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
 const REDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
+const CUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::X);
+const COPY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::C);
+const PASTE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::V);
 
 /// An action that discards unsaved changes and therefore needs confirmation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +46,7 @@ pub struct PaintApp {
     allow_close: bool,
     text_input: TextInput,
     font_picker: Option<FontPicker>,
+    clipboard: Box<dyn ImageClipboard>,
 }
 
 impl PaintApp {
@@ -56,7 +61,15 @@ impl PaintApp {
             allow_close: false,
             text_input: TextInput::default(),
             font_picker: None,
+            clipboard: Box::new(SystemClipboard::default()),
         }
+    }
+
+    /// Replaces the system clipboard (used by E2E tests).
+    #[must_use]
+    pub fn with_clipboard(mut self, clipboard: Box<dyn ImageClipboard>) -> Self {
+        self.clipboard = clipboard;
+        self
     }
 
     pub fn view_model(&self) -> &PaintViewModel {
@@ -128,6 +141,16 @@ impl PaintApp {
                 i.consume_key(Modifiers::NONE, Key::Escape),
             )
         });
+        let (cut, copy, paste) = ctx.input_mut(clipboard_commands);
+        if cut {
+            self.cut();
+        }
+        if copy {
+            self.copy();
+        }
+        if paste {
+            self.paste();
+        }
         if open {
             self.open_image();
         }
@@ -267,6 +290,23 @@ impl PaintApp {
                 {
                     self.redo();
                 }
+                ui.separator();
+                let selected = self.vm.selection().is_some();
+                if ui
+                    .add_enabled(selected, egui::Button::new(tr().cut_shortcut))
+                    .clicked()
+                {
+                    self.cut();
+                }
+                if ui
+                    .add_enabled(selected, egui::Button::new(tr().copy_shortcut))
+                    .clicked()
+                {
+                    self.copy();
+                }
+                if ui.button(tr().paste_shortcut).clicked() {
+                    self.paste();
+                }
                 if ui.button(tr().delete_selection).clicked() {
                     self.delete_selection();
                 }
@@ -382,6 +422,10 @@ impl PaintApp {
         ui.horizontal(|ui| {
             ui.label(tool_name(self.vm.tool()));
             ui.separator();
+            if self.vm.selection().is_some() {
+                ui.label(tr().move_hint);
+                ui.separator();
+            }
             let canvas = self.vm.canvas();
             ui.label(format!("{}×{} px", canvas.width, canvas.height));
             ui.separator();
@@ -455,6 +499,48 @@ impl PaintApp {
         self.report(result, tr().selection_deleted);
     }
 
+    /// Ctrl+X: the selection goes to the clipboard, then becomes
+    /// transparent. Nothing is erased when the clipboard cannot be written.
+    fn cut(&mut self) {
+        if self.copy_to_clipboard() {
+            let result = self.vm.cut_selection().map(drop);
+            self.report(result, tr().cut_done);
+        }
+    }
+
+    fn copy(&mut self) {
+        if self.copy_to_clipboard() {
+            self.message = tr().copied.to_owned();
+        }
+    }
+
+    /// Writes the selected pixels to the clipboard. Returns `false` (with
+    /// a status message) when there is no selection or writing failed.
+    fn copy_to_clipboard(&mut self) -> bool {
+        let Some(image) = self.vm.copy_selection() else {
+            self.message = tr().no_selection.to_owned();
+            return false;
+        };
+        match self.clipboard.set_image(&image) {
+            Ok(()) => true,
+            Err(e) => {
+                self.message = format!("{}: {e}", tr().clipboard_error);
+                false
+            }
+        }
+    }
+
+    fn paste(&mut self) {
+        match self.clipboard.get_image() {
+            Ok(Some(image)) => {
+                let result = self.vm.paste_image(image, self.canvas.visible_origin());
+                self.report(result, tr().pasted);
+            }
+            Ok(None) => self.message = tr().clipboard_empty.to_owned(),
+            Err(e) => self.message = format!("{}: {e}", tr().clipboard_error),
+        }
+    }
+
     fn undo(&mut self) {
         let result = self.vm.undo();
         self.report(result.map(drop), tr().undone);
@@ -477,6 +563,30 @@ impl eframe::App for PaintApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
     }
+}
+
+/// Consumes cut / copy / paste requests: the platform integration turns
+/// Ctrl+X / C / V into clipboard events, tests may send the key presses.
+fn clipboard_commands(input: &mut egui::InputState) -> (bool, bool, bool) {
+    let mut cut = input.consume_shortcut(&CUT);
+    let mut copy = input.consume_shortcut(&COPY);
+    let mut paste = input.consume_shortcut(&PASTE);
+    input.events.retain(|event| match event {
+        egui::Event::Cut => {
+            cut = true;
+            false
+        }
+        egui::Event::Copy => {
+            copy = true;
+            false
+        }
+        egui::Event::Paste(_) | egui::Event::PasteImage(_) => {
+            paste = true;
+            false
+        }
+        _ => true,
+    });
+    (cut, copy, paste)
 }
 
 fn tool_name(tool: ToolKind) -> &'static str {

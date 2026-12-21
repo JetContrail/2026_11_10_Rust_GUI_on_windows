@@ -1,4 +1,4 @@
-use paint_domain::{PixelRect, RasterImage};
+use paint_domain::{CanvasSize, PixelRect, RasterImage};
 
 /// Copies the pixels of `rect` (clamped to the image) into a tightly packed
 /// RGBA buffer, e.g. for partial GPU texture updates.
@@ -12,6 +12,14 @@ pub fn extract_region(image: &RasterImage, rect: PixelRect) -> Vec<u8> {
         out.extend_from_slice(&image.pixels()[start..start + row_len]);
     }
     out
+}
+
+/// The pixels of `rect` (clamped to the image) as a new image; `None` when
+/// the rectangle is empty.
+pub fn crop(image: &RasterImage, rect: PixelRect) -> Option<RasterImage> {
+    let rect = rect.clamp_to(image.size());
+    let size = CanvasSize::new(rect.width, rect.height).ok()?;
+    RasterImage::from_rgba(size, extract_region(image, rect)).ok()
 }
 
 /// Copies `rect` from `src` to the same place in `dst` (images of equal size).
@@ -69,6 +77,16 @@ mod tests {
     fn extract_clamps_to_image() {
         let img = RasterImage::transparent(CanvasSize::new(4, 4).unwrap());
         assert_eq!(extract_region(&img, PixelRect::new(3, 3, 10, 10)).len(), 4);
+    }
+
+    #[test]
+    fn crop_returns_the_clamped_rect() {
+        let mut img = RasterImage::transparent(CanvasSize::new(4, 4).unwrap());
+        img.set_pixel(3, 3, Color::WHITE);
+        let cropped = crop(&img, PixelRect::new(2, 2, 10, 10)).unwrap();
+        assert_eq!(cropped.size(), CanvasSize::new(2, 2).unwrap());
+        assert_eq!(cropped.pixel(1, 1), Some(Color::WHITE));
+        assert!(crop(&img, PixelRect::new(4, 0, 2, 2)).is_none());
     }
 
     #[test]

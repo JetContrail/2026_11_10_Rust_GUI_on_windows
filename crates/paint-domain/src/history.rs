@@ -8,14 +8,37 @@ pub const DEFAULT_HISTORY_LIMIT: usize = 100;
 /// An undoable edit of a [`Document`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum EditCommand {
-    AddOp { layer: LayerId, op: DrawOp },
-    ReplaceUnderlay { before: Underlay, after: Underlay },
+    AddOp {
+        layer: LayerId,
+        op: DrawOp,
+    },
+    /// Several operations added as one undo step (e.g. moving a selection:
+    /// clear the source, then draw the content at the destination).
+    AddOps {
+        layer: LayerId,
+        ops: Vec<DrawOp>,
+    },
+    ReplaceUnderlay {
+        before: Underlay,
+        after: Underlay,
+    },
 }
 
 impl EditCommand {
     fn apply(&self, doc: &mut Document) -> Result<(), DomainError> {
         match self {
             Self::AddOp { layer, op } => doc.push_op(*layer, op.clone()),
+            Self::AddOps { layer, ops } => {
+                for (pushed, op) in ops.iter().enumerate() {
+                    if let Err(e) = doc.push_op(*layer, op.clone()) {
+                        for _ in 0..pushed {
+                            doc.pop_op(*layer)?;
+                        }
+                        return Err(e);
+                    }
+                }
+                Ok(())
+            }
             Self::ReplaceUnderlay { after, .. } => doc.replace_underlay(after.clone()).map(drop),
         }
     }
@@ -23,6 +46,12 @@ impl EditCommand {
     fn revert(&self, doc: &mut Document) -> Result<(), DomainError> {
         match self {
             Self::AddOp { layer, .. } => doc.pop_op(*layer).map(drop),
+            Self::AddOps { layer, ops } => {
+                for _ in ops {
+                    doc.pop_op(*layer)?;
+                }
+                Ok(())
+            }
             Self::ReplaceUnderlay { before, .. } => doc.replace_underlay(before.clone()).map(drop),
         }
     }
@@ -251,5 +280,46 @@ mod tests {
     fn limit_is_at_least_one() {
         assert_eq!(History::new(0).limit(), 1);
         assert!(History::default().limit() >= 50);
+    }
+
+    #[test]
+    fn add_ops_is_one_undo_step() {
+        let mut doc = Document::new(CanvasSize::new(8, 8).unwrap());
+        let mut history = History::default();
+        let ops = vec![
+            DrawOp::ClearRect {
+                rect: crate::PixelRect::new(0, 0, 2, 2),
+            },
+            DrawOp::Image {
+                x: 4,
+                y: 4,
+                image: Arc::new(RasterImage::transparent(CanvasSize::new(2, 2).unwrap())),
+            },
+        ];
+        let command = EditCommand::AddOps {
+            layer: Document::DRAWING_LAYER,
+            ops: ops.clone(),
+        };
+        history.execute(&mut doc, command).unwrap();
+        assert_eq!(doc.ops(Document::DRAWING_LAYER).unwrap(), ops.as_slice());
+        assert_eq!(history.undo_len(), 1);
+        history.undo(&mut doc).unwrap();
+        assert_eq!(op_count(&doc), 0);
+        history.redo(&mut doc).unwrap();
+        assert_eq!(op_count(&doc), 2);
+    }
+
+    #[test]
+    fn failed_add_ops_leaves_document_unchanged() {
+        let mut doc = Document::new(CanvasSize::new(8, 8).unwrap());
+        let mut history = History::default();
+        let command = EditCommand::AddOps {
+            layer: Document::UNDERLAY_LAYER,
+            ops: vec![DrawOp::ClearRect {
+                rect: crate::PixelRect::new(0, 0, 2, 2),
+            }],
+        };
+        assert!(history.execute(&mut doc, command).is_err());
+        assert_eq!(history.undo_len(), 0);
     }
 }

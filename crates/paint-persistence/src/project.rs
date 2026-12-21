@@ -1,4 +1,4 @@
-//! `.paint` project format, version 1 (UTF-8 JSON, see `docs/FileFormat.md`).
+//! `.paint` project format, version 2 (UTF-8 JSON, see `docs/FileFormat.md`).
 //!
 //! The serialized structure is a set of private DTOs separate from the
 //! domain types, so the on-disk format can evolve (new `version`s) without
@@ -21,8 +21,11 @@ use crate::image_io::{decode_image, encode_png};
 
 /// Value of the `format` field identifying a project file.
 pub const FORMAT_ID: &str = "rust-paint-project";
-/// Current (and newest readable) format version.
-pub const FORMAT_VERSION: u32 = 1;
+/// Current (and newest readable) format version. Version 2 added the
+/// `image` operation (cut / paste, #40).
+pub const FORMAT_VERSION: u32 = 2;
+/// Oldest readable format version.
+pub const MIN_FORMAT_VERSION: u32 = 1;
 /// File extension of project files (without the dot).
 pub const PROJECT_EXTENSION: &str = "paint";
 
@@ -86,6 +89,12 @@ enum OpDto {
         color: [u8; 4],
         font: String,
     },
+    /// Version 2: bitmap at `(x, y)` (top-left), PNG encoded in Base64.
+    Image {
+        x: i32,
+        y: i32,
+        png_base64: String,
+    },
 }
 
 /// Serializes a document to `.paint` bytes.
@@ -117,9 +126,9 @@ pub fn decode_project(bytes: &[u8]) -> Result<Document, PersistenceError> {
             "お絵描きプロジェクトファイルではありません".to_owned(),
         ));
     }
-    if dto.version != FORMAT_VERSION {
+    if !(MIN_FORMAT_VERSION..=FORMAT_VERSION).contains(&dto.version) {
         return Err(PersistenceError::Unsupported(format!(
-            "プロジェクト形式 version {} (対応: {FORMAT_VERSION})",
+            "プロジェクト形式 version {} (対応: {MIN_FORMAT_VERSION}〜{FORMAT_VERSION})",
             dto.version
         )));
     }
@@ -141,7 +150,7 @@ fn layer_to_dto(layer: &Layer) -> Result<LayerDto, PersistenceError> {
                 .transpose()?,
         },
         LayerContent::Vector(ops) => ContentDto::Vector {
-            ops: ops.iter().map(op_to_dto).collect(),
+            ops: ops.iter().map(op_to_dto).collect::<Result<_, _>>()?,
         },
     };
     Ok(LayerDto {
@@ -181,9 +190,9 @@ fn layer_from_dto(dto: LayerDto, canvas: CanvasSize) -> Result<Layer, Persistenc
     })
 }
 
-fn op_to_dto(op: &DrawOp) -> OpDto {
+fn op_to_dto(op: &DrawOp) -> Result<OpDto, PersistenceError> {
     let points = |pts: &[Point]| pts.iter().map(|p| [p.x, p.y]).collect();
-    match op {
+    Ok(match op {
         DrawOp::Stroke {
             color,
             width,
@@ -216,7 +225,12 @@ fn op_to_dto(op: &DrawOp) -> OpDto {
             color: color.to_array(),
             font: font.clone(),
         },
-    }
+        DrawOp::Image { x, y, image } => OpDto::Image {
+            x: *x,
+            y: *y,
+            png_base64: BASE64.encode(encode_png(image)?),
+        },
+    })
 }
 
 fn op_from_dto(dto: OpDto, canvas: CanvasSize) -> Result<DrawOp, PersistenceError> {
@@ -293,6 +307,16 @@ fn op_from_dto(dto: OpDto, canvas: CanvasSize) -> Result<DrawOp, PersistenceErro
                 font,
             }
         }
+        OpDto::Image { x, y, png_base64 } => {
+            let png = BASE64
+                .decode(png_base64)
+                .map_err(|e| PersistenceError::InvalidFormat(e.to_string()))?;
+            DrawOp::Image {
+                x,
+                y,
+                image: Arc::new(decode_image(&png)?),
+            }
+        }
     })
 }
 
@@ -367,6 +391,17 @@ mod tests {
             },
         )
         .unwrap();
+        let mut pasted = RasterImage::transparent(CanvasSize::new(3, 2).unwrap());
+        pasted.set_pixel(1, 1, Color::rgba(9, 8, 7, 100));
+        doc.push_op(
+            layer,
+            DrawOp::Image {
+                x: -1,
+                y: 40,
+                image: Arc::new(pasted),
+            },
+        )
+        .unwrap();
         doc.set_layer_visible(layer, false).unwrap();
         doc
     }
@@ -397,7 +432,7 @@ mod tests {
     fn encodes_documented_layout() {
         let value = json(&sample_document());
         assert_eq!(value["format"], FORMAT_ID);
-        assert_eq!(value["version"], 1);
+        assert_eq!(value["version"], 2);
         assert_eq!(value["canvas"]["width"], 64);
         assert_eq!(value["layers"][0]["locked"], true);
         assert_eq!(value["layers"][0]["content"]["type"], "raster");
@@ -412,6 +447,21 @@ mod tests {
         assert_eq!(ops[1]["width"], 16);
         assert_eq!(ops[2]["type"], "clear_rect");
         assert_eq!(ops[2]["height"], 5);
+        assert_eq!(ops[4]["type"], "image");
+        assert_eq!(ops[4]["x"], -1);
+        assert!(ops[4]["png_base64"].is_string());
+    }
+
+    #[test]
+    fn reads_version_1_files() {
+        let mut value = json(&sample_document());
+        value["version"] = 1.into();
+        value["layers"][1]["content"]["ops"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        let doc = decode_value(&value).unwrap();
+        assert_eq!(doc.ops(Document::DRAWING_LAYER).unwrap().len(), 4);
     }
 
     #[test]
@@ -423,7 +473,7 @@ mod tests {
             Err(PersistenceError::InvalidFormat(_))
         ));
         let mut value = json(&sample_document());
-        value["version"] = 2.into();
+        value["version"] = 3.into();
         assert!(matches!(
             decode_value(&value),
             Err(PersistenceError::Unsupported(_))
@@ -432,7 +482,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_contents() {
-        let cases: [(&str, serde_json::Value); 10] = [
+        let cases: [(&str, serde_json::Value); 12] = [
             ("/canvas/width", 0.into()),
             ("/canvas/width", 5000.into()),
             ("/layers/1/content/ops/0/width", 3.into()),
@@ -443,6 +493,8 @@ mod tests {
             ("/layers/1/content/ops/3/size", 7.into()),
             ("/layers/1/content/ops/3/size", 401.into()),
             ("/layers/1/content/ops/3/text", "".into()),
+            ("/layers/1/content/ops/4/png_base64", "%%%".into()),
+            ("/layers/1/content/ops/4/png_base64", "aGVsbG8=".into()),
         ];
         for (pointer, replacement) in cases {
             let mut value = json(&sample_document());
