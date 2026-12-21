@@ -24,13 +24,16 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Rust toolchain (stable-x86_64-pc-windows-gnu, GNU linker)
+      - name: Rust toolchain (stable-x86_64-pc-windows-gnu)
         shell: pwsh
         run: |
           rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal -c rustfmt -c clippy
           rustup default stable-x86_64-pc-windows-gnu
           $hostTriple = (rustc -vV | Select-String '^host: (.+)$').Matches[0].Groups[1].Value
           if ($hostTriple -ne 'x86_64-pc-windows-gnu') { throw "rustc host is $hostTriple, expected x86_64-pc-windows-gnu" }
+      - name: llvm-mingw (clang / lld linker)
+        shell: pwsh
+        run: ./scripts/install-llvm-mingw.ps1
       - uses: Swatinem/rust-cache@v2
       - name: cargo fmt
         run: cargo fmt --all -- --check
@@ -40,7 +43,7 @@ jobs:
         run: cargo test --workspace --locked
       - name: cargo build --release
         run: cargo build --release --locked
-      - name: Check paint.exe is GNU-linked (no MSVC / MinGW runtime DLLs)
+      - name: Check paint.exe (MinGW-w64 runtime, lld, no runtime DLLs)
         shell: pwsh
         run: ./scripts/check-gnu-exe.ps1
       - name: Release smoke test (startup <= 3 s, memory <= 500 MB)

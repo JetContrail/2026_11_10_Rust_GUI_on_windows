@@ -1,5 +1,5 @@
 # No `channel`: the toolchain selected with `rustup default` is used as-is.
-# On Windows that is `stable-x86_64-pc-windows-gnu` (GNU linker, no Visual
+# On Windows that is `stable-x86_64-pc-windows-gnu` (GNU target, no Visual
 # Studio). A fixed channel here would override it with the host's default
 # (MSVC) toolchain.
 [toolchain]

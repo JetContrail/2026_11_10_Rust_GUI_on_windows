@@ -8,8 +8,8 @@
 |---|---|
 | 初期状態 | 空リポジトリ (コミット 0 件、ブランチなし) |
 | 対応 | `main` に bootstrap コミット (.gitignore / .gitattributes / README スタブ) のみ作成。以降は全て PR 経由 |
-| ツールチェーン | Rust stable の GNU ツールチェーン (`rustup default stable-x86_64-pc-windows-gnu`)。`rust-toolchain.toml` は channel を固定せず rustfmt / clippy のみ指定 |
-| 対象 | Windows 10 / 11 64bit (`x86_64-pc-windows-gnu`、GNU リンカー)、静的リンクで単体実行可能な exe |
+| ツールチェーン | Rust stable の GNU ツールチェーン (`rustup default stable-x86_64-pc-windows-gnu`)。`rust-toolchain.toml` は channel を固定せず rustfmt / clippy のみ指定。リンカーは llvm-mingw の clang / lld、取り込みライブラリは llvm-dlltool (#38) |
+| 対象 | Windows 10 / 11 64bit (`x86_64-pc-windows-gnu`、llvm-mingw の lld でリンク)、静的リンクで単体実行可能な exe |
 
 ## 2. GUI フレームワーク選定
 
