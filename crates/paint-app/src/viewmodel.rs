@@ -393,30 +393,34 @@ impl PaintViewModel {
     }
 
     /// Ctrl+C: the selected pixels of the drawing layer (`None` without a
-    /// selection). The image and its position are remembered so that
-    /// pasting it back puts it at the same place.
-    pub fn copy_selection(&mut self) -> Option<RasterImage> {
+    /// selection). Text being typed is committed first so that it is
+    /// included. The image and its position are remembered so that pasting
+    /// it back puts it at the same place.
+    pub fn copy_selection(&mut self) -> Result<Option<RasterImage>, AppError> {
+        self.commit_text()?;
         let events = self.tools.cancel();
-        let _ = self.apply_tool_events(events);
-        let rect = self.selection().filter(|r| !r.is_empty())?;
-        let cache = self.caches.get_mut(&Document::DRAWING_LAYER)?;
-        cache.clear_preview();
-        let image = crop(cache.raster(), rect);
-        self.refresh_text_preview();
-        let image = image?;
-        self.copied = Some(CopiedImage {
-            image: Arc::new(image.clone()),
-            x: rect.x,
-            y: rect.y,
-        });
-        Some(image)
+        self.apply_tool_events(events)?;
+        let Some(rect) = self.selection().filter(|r| !r.is_empty()) else {
+            return Ok(None);
+        };
+        let image = self
+            .caches
+            .get(&Document::DRAWING_LAYER)
+            .and_then(|cache| crop(cache.raster(), rect));
+        if let Some(image) = &image {
+            self.copied = Some(CopiedImage {
+                image: Arc::new(image.clone()),
+                x: rect.x,
+                y: rect.y,
+            });
+        }
+        Ok(image)
     }
 
     /// Ctrl+X: copies the selection, then makes it transparent (one undo
     /// step). The selection is kept. `Ok(None)` without a selection.
     pub fn cut_selection(&mut self) -> Result<Option<RasterImage>, AppError> {
-        self.commit_text()?;
-        let Some(image) = self.copy_selection() else {
+        let Some(image) = self.copy_selection()? else {
             return Ok(None);
         };
         if let Some(event) = self.tools.delete_selection() {
@@ -1131,7 +1135,7 @@ mod tests {
         let (mut vm, _) = vm();
         red_dot(&mut vm);
         select(&mut vm, (5.0, 5.0), (20.0, 20.0));
-        let image = vm.copy_selection().unwrap();
+        let image = vm.copy_selection().unwrap().unwrap();
         assert_eq!(image.size(), CanvasSize::new(15, 15).unwrap());
         assert_eq!(image.pixel(5, 5), Some(RED));
         assert_eq!(vm.undo_len(), 1, "copy does not edit");
@@ -1158,7 +1162,7 @@ mod tests {
         let (mut vm, _) = vm();
         red_dot(&mut vm);
         select(&mut vm, (5.0, 5.0), (20.0, 20.0));
-        let image = vm.copy_selection().unwrap();
+        let image = vm.copy_selection().unwrap().unwrap();
         // Clipboards without alpha turn transparent pixels opaque black.
         let opaque: Vec<u8> = image
             .pixels()
@@ -1191,7 +1195,7 @@ mod tests {
     fn cut_and_copy_without_selection_do_nothing() {
         let (mut vm, _) = vm();
         red_dot(&mut vm);
-        assert_eq!(vm.copy_selection(), None);
+        assert_eq!(vm.copy_selection().unwrap(), None);
         assert_eq!(vm.cut_selection().unwrap(), None);
         assert_eq!(vm.undo_len(), 1);
     }
@@ -1257,5 +1261,24 @@ mod tests {
         assert_eq!(pixel(&vm, 30, 20), Color::TRANSPARENT);
         assert_eq!(vm.undo_len(), 1);
         assert_eq!(vm.selection(), None);
+    }
+
+    #[test]
+    fn copy_and_cut_include_text_being_typed() {
+        let (mut vm, _) = vm();
+        select(&mut vm, (0.0, 0.0), (60.0, 40.0));
+        vm.select_tool(ToolKind::Text);
+        vm.pointer_pressed(Point::new(5.0, 5.0)).unwrap();
+        vm.pointer_released(Point::new(5.0, 5.0)).unwrap();
+        vm.set_text_draft("A");
+        let image = vm.copy_selection().unwrap().unwrap();
+        assert!(vm.text_draft().is_none(), "text committed");
+        assert_eq!(vm.undo_len(), 1);
+        let drawn = vm.render_export(ExportMode::DrawingOnly);
+        assert_eq!(
+            image,
+            crop(&drawn, PixelRect::new(0, 0, 60, 40)).unwrap(),
+            "copy matches the committed layer"
+        );
     }
 }

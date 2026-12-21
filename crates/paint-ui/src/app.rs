@@ -517,9 +517,16 @@ impl PaintApp {
     /// Writes the selected pixels to the clipboard. Returns `false` (with
     /// a status message) when there is no selection or writing failed.
     fn copy_to_clipboard(&mut self) -> bool {
-        let Some(image) = self.vm.copy_selection() else {
-            self.message = tr().no_selection.to_owned();
-            return false;
+        let image = match self.vm.copy_selection() {
+            Ok(Some(image)) => image,
+            Ok(None) => {
+                self.message = tr().no_selection.to_owned();
+                return false;
+            }
+            Err(e) => {
+                self.message = e.to_string();
+                return false;
+            }
         };
         match self.clipboard.set_image(&image) {
             Ok(()) => true,

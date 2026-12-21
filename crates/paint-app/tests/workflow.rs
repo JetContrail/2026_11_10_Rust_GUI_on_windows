@@ -188,7 +188,7 @@ fn cut_paste_and_move_are_saved_and_reloaded() {
 
     vm.select_tool(ToolKind::Select);
     drag(&mut vm, &[(10.0, 10.0), (30.0, 30.0)]);
-    let image = vm.copy_selection().unwrap();
+    let image = vm.copy_selection().unwrap().unwrap();
     vm.cut_selection().unwrap();
     assert_eq!(drawing_pixel(&vm, 20, 20).a, 0);
     // An external image (not the copied one) goes to the given position.
