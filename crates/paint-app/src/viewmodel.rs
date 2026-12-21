@@ -370,8 +370,10 @@ impl PaintViewModel {
         }
     }
 
-    /// Esc key.
+    /// Esc key. Also cancels moving the selection.
     pub fn clear_selection(&mut self) {
+        let events = self.tools.cancel_move();
+        let _ = self.apply_tool_events(events);
         let _ = self.tools.clear_selection();
     }
 
@@ -1245,5 +1247,15 @@ mod tests {
         assert_eq!(pixel(&vm, 30, 20), Color::TRANSPARENT);
         assert_eq!(vm.undo_len(), 1);
         assert_eq!(vm.selection(), Some(PixelRect::new(5, 5, 11, 11)));
+
+        // Esc during the move cancels it; releasing afterwards does nothing.
+        assert!(vm.secondary_pressed(Point::new(8.0, 8.0)).unwrap());
+        vm.pointer_dragged(Point::new(28.0, 18.0)).unwrap();
+        vm.clear_selection();
+        vm.pointer_released(Point::new(28.0, 18.0)).unwrap();
+        assert_eq!(pixel(&vm, 10, 10), RED);
+        assert_eq!(pixel(&vm, 30, 20), Color::TRANSPARENT);
+        assert_eq!(vm.undo_len(), 1);
+        assert_eq!(vm.selection(), None);
     }
 }

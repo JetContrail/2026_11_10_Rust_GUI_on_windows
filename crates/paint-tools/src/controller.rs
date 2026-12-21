@@ -284,6 +284,16 @@ impl ToolController {
             .map(|rect| ToolEvent::Commit(DrawOp::ClearRect { rect }))
     }
 
+    /// Cancels a right-button move in progress (the selection stays where
+    /// it was).
+    pub fn cancel_move(&mut self) -> Vec<ToolEvent> {
+        if matches!(self.gesture, Gesture::Moving { .. }) {
+            self.cancel()
+        } else {
+            Vec::new()
+        }
+    }
+
     /// Clears the selection (Esc).
     pub fn clear_selection(&mut self) -> Option<ToolEvent> {
         self.set_selection(None)
@@ -759,5 +769,16 @@ mod tests {
         assert!(t.secondary_press(pt(15.0, 15.0), CANVAS).is_empty());
         let events = t.release(pt(50.0, 50.0), CANVAS);
         assert_eq!(committed(&events).len(), 1, "pen stroke unaffected");
+    }
+
+    #[test]
+    fn cancel_move_only_cancels_moves() {
+        let mut t = selected(PixelRect::new(10, 10, 20, 20));
+        t.press(pt(50.0, 50.0), CANVAS);
+        assert!(t.cancel_move().is_empty(), "pen stroke continues");
+        t.cancel();
+        t.secondary_press(pt(15.0, 15.0), CANVAS);
+        assert_eq!(t.cancel_move(), [ToolEvent::CancelPreview]);
+        assert!(!t.is_active());
     }
 }
