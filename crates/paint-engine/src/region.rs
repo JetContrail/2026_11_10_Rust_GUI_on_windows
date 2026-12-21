@@ -22,6 +22,23 @@ pub fn crop(image: &RasterImage, rect: PixelRect) -> Option<RasterImage> {
     RasterImage::from_rgba(size, extract_region(image, rect)).ok()
 }
 
+/// Smallest rectangle containing every pixel that is not fully
+/// transparent; `None` for a fully transparent image.
+pub fn content_bounds(image: &RasterImage) -> Option<PixelRect> {
+    let width = image.width() as usize;
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (u32::MAX, u32::MAX, 0, 0);
+    for (i, px) in image.pixels().as_chunks::<4>().0.iter().enumerate() {
+        if px[3] != 0 {
+            let (x, y) = ((i % width) as u32, (i / width) as u32);
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+    }
+    (min_x <= max_x).then(|| PixelRect::new(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1))
+}
+
 /// Copies `rect` from `src` to the same place in `dst` (images of equal size).
 pub fn copy_region(src: &RasterImage, dst: &mut RasterImage, rect: PixelRect) {
     if src.size() != dst.size() {
@@ -87,6 +104,15 @@ mod tests {
         assert_eq!(cropped.size(), CanvasSize::new(2, 2).unwrap());
         assert_eq!(cropped.pixel(1, 1), Some(Color::WHITE));
         assert!(crop(&img, PixelRect::new(4, 0, 2, 2)).is_none());
+    }
+
+    #[test]
+    fn content_bounds_skip_transparent_margins() {
+        let mut img = RasterImage::transparent(CanvasSize::new(6, 5).unwrap());
+        assert_eq!(content_bounds(&img), None);
+        img.set_pixel(1, 3, Color::rgba(0, 0, 0, 1));
+        img.set_pixel(4, 2, Color::WHITE);
+        assert_eq!(content_bounds(&img), Some(PixelRect::new(1, 2, 4, 2)));
     }
 
     #[test]

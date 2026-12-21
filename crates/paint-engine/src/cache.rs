@@ -55,24 +55,13 @@ impl LayerCache {
 
     /// Shows `op` as the in-progress preview, replacing the previous one.
     pub fn set_preview(&mut self, op: &DrawOp) {
-        self.set_preview_ops(std::slice::from_ref(op));
-    }
-
-    /// Shows `ops` (rendered in order) as the in-progress preview,
-    /// replacing the previous one.
-    pub fn set_preview_ops(&mut self, ops: &[DrawOp]) {
         self.clear_preview();
-        let canvas = self.raster.size();
-        let rect = ops.iter().fold(PixelRect::default(), |acc, op| {
-            acc.union(op_bounds(op, canvas, &self.options))
-        });
+        let rect = op_bounds(op, self.raster.size(), &self.options);
         if rect.is_empty() {
             return;
         }
         self.preview_backup = Some((rect, extract_region(&self.raster, rect)));
-        for op in ops {
-            render_op(&mut self.raster, op, &self.options);
-        }
+        render_op(&mut self.raster, op, &self.options);
         self.mark_dirty(rect);
     }
 
@@ -144,23 +133,6 @@ mod tests {
         cache.clear_preview();
         assert!(!cache.has_preview());
         assert!(cache.raster().pixels().iter().all(|&b| b == 0));
-    }
-
-    #[test]
-    fn multi_op_preview_is_restored() {
-        let mut cache = LayerCache::new(size(), RenderOptions::default());
-        cache.commit(&dot(10.0, 10.0));
-        let committed = cache.raster().clone();
-        cache.set_preview_ops(&[
-            DrawOp::ClearRect {
-                rect: PixelRect::new(0, 0, 20, 20),
-            },
-            dot(40.0, 40.0),
-        ]);
-        assert_eq!(cache.raster().pixel(10, 10).unwrap().a, 0);
-        assert_eq!(cache.raster().pixel(40, 40).unwrap().a, 255);
-        cache.clear_preview();
-        assert_eq!(cache.raster(), &committed);
     }
 
     #[test]

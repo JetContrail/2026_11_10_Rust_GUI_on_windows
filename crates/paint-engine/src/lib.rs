@@ -14,5 +14,5 @@ mod text;
 pub use cache::LayerCache;
 pub use compose::{compose_visible, render_vector_layer};
 pub use raster::{RenderOptions, op_bounds, render_op};
-pub use region::{copy_region, crop, extract_region};
+pub use region::{content_bounds, copy_region, crop, extract_region};
 pub use text::{FALLBACK_FAMILIES, FontLibrary};

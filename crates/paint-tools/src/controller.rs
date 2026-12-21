@@ -17,12 +17,6 @@ pub enum ToolEvent {
     CancelPreview,
     /// The selection rectangle changed (`None` = no selection).
     Selection(Option<PixelRect>),
-    /// Preview the content of `from` moved by `(dx, dy)` (replaces any
-    /// previous preview).
-    MovePreview { from: PixelRect, dx: i32, dy: i32 },
-    /// Commit moving the content of `from` by `(dx, dy)` as one undo step:
-    /// `from` becomes transparent, the content is drawn at the destination.
-    MoveCommit { from: PixelRect, dx: i32, dy: i32 },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -236,11 +230,11 @@ impl ToolController {
                     return Vec::new();
                 }
                 (*dx, *dy) = offset;
-                vec![ToolEvent::MovePreview {
-                    from: *from,
+                vec![ToolEvent::Preview(DrawOp::Move {
+                    rect: *from,
                     dx: *dx,
                     dy: *dy,
-                }]
+                })]
             }
         }
     }
@@ -254,7 +248,7 @@ impl ToolController {
             if (dx, dy) == (0, 0) {
                 events.push(ToolEvent::CancelPreview);
             } else {
-                events.push(ToolEvent::MoveCommit { from, dx, dy });
+                events.push(ToolEvent::Commit(DrawOp::Move { rect: from, dx, dy }));
                 let moved = self.moved_rect(from, dx, dy);
                 events.extend(self.set_selection(moved));
             }
@@ -693,11 +687,11 @@ mod tests {
         assert!(t.is_active());
         assert_eq!(
             t.drag(pt(20.4, 12.6), CANVAS),
-            [ToolEvent::MovePreview {
-                from: rect,
+            [ToolEvent::Preview(DrawOp::Move {
+                rect,
                 dx: 5,
                 dy: -2
-            }]
+            })]
         );
         assert!(t.drag(pt(20.2, 12.8), CANVAS).is_empty(), "same offset");
         assert_eq!(t.selection(), Some(PixelRect::new(15, 8, 20, 20)));
@@ -706,16 +700,16 @@ mod tests {
         assert_eq!(
             events,
             [
-                ToolEvent::MovePreview {
-                    from: rect,
+                ToolEvent::Preview(DrawOp::Move {
+                    rect,
                     dx: 10,
                     dy: -2
-                },
-                ToolEvent::MoveCommit {
-                    from: rect,
+                }),
+                ToolEvent::Commit(DrawOp::Move {
+                    rect,
                     dx: 10,
                     dy: -2
-                },
+                }),
                 ToolEvent::Selection(Some(moved)),
             ]
         );

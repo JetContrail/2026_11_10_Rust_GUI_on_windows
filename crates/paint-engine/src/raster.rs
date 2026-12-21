@@ -1,6 +1,7 @@
 use paint_domain::{CanvasSize, DrawOp, PixelRect, Point, RasterImage};
 
 use crate::blend::{blend_over, erase};
+use crate::region::crop;
 use crate::text::{FontLibrary, text_bounds, text_mask};
 
 /// Rendering quality options and resources.
@@ -35,6 +36,9 @@ pub fn op_bounds(op: &DrawOp, canvas: CanvasSize, options: &RenderOptions) -> Pi
             font,
             ..
         } => text_bounds(&options.fonts, font, text, *origin, *size, canvas),
+        DrawOp::Move { rect, dx, dy } => rect
+            .clamp_to(canvas)
+            .union(rect.translated(*dx, *dy, canvas)),
         DrawOp::Image { x, y, image } => image_bounds(*x, *y, image, canvas),
     }
 }
@@ -89,14 +93,7 @@ pub fn render_op(target: &mut RasterImage, op: &DrawOp, options: &RenderOptions)
             let mask = coverage_mask(points, width.px() as f32 / 2.0, bounds, options);
             apply_mask(target, bounds, &mask, erase);
         }
-        DrawOp::ClearRect { rect } => {
-            let stride = target.width() as usize * 4;
-            let rect = rect.clamp_to(canvas);
-            for y in rect.y..rect.bottom() {
-                let start = y as usize * stride + rect.x as usize * 4;
-                target.pixels_mut()[start..start + rect.width as usize * 4].fill(0);
-            }
-        }
+        DrawOp::ClearRect { rect } => clear_rect(target, *rect),
         DrawOp::Text {
             text,
             origin,
@@ -114,28 +111,48 @@ pub fn render_op(target: &mut RasterImage, op: &DrawOp, options: &RenderOptions)
                 blend_over(px, color.to_array(), c);
             });
         }
-        DrawOp::Image { x, y, image } => {
-            let stride = target.width() as usize * 4;
-            let src_stride = image.width() as usize * 4;
-            // Offset of the bounds inside the source image.
-            let sx = (i64::from(bounds.x) - i64::from(*x)) as usize;
-            let sy = (i64::from(bounds.y) - i64::from(*y)) as usize;
-            let pixels = target.pixels_mut();
-            for row in 0..bounds.height as usize {
-                let dst = (bounds.y as usize + row) * stride + bounds.x as usize * 4;
-                let src = (sy + row) * src_stride + sx * 4;
-                for col in 0..bounds.width as usize {
-                    let s = &image.pixels()[src + col * 4..src + col * 4 + 4];
-                    blend_over(
-                        &mut pixels[dst + col * 4..dst + col * 4 + 4],
-                        [s[0], s[1], s[2], s[3]],
-                        1.0,
-                    );
-                }
+        DrawOp::Move { rect, dx, dy } => {
+            let rect = rect.clamp_to(canvas);
+            if let Some(content) = crop(target, rect) {
+                clear_rect(target, rect);
+                draw_image(target, rect.x as i32 + dx, rect.y as i32 + dy, &content);
             }
         }
+        DrawOp::Image { x, y, image } => draw_image(target, *x, *y, image),
     }
     bounds
+}
+
+fn clear_rect(target: &mut RasterImage, rect: PixelRect) {
+    let stride = target.width() as usize * 4;
+    let rect = rect.clamp_to(target.size());
+    for y in rect.y..rect.bottom() {
+        let start = y as usize * stride + rect.x as usize * 4;
+        target.pixels_mut()[start..start + rect.width as usize * 4].fill(0);
+    }
+}
+
+/// Draws `image` over `target` with its top-left pixel at `(x, y)`.
+fn draw_image(target: &mut RasterImage, x: i32, y: i32, image: &RasterImage) {
+    let bounds = image_bounds(x, y, image, target.size());
+    let stride = target.width() as usize * 4;
+    let src_stride = image.width() as usize * 4;
+    // Offset of the bounds inside the source image.
+    let sx = (i64::from(bounds.x) - i64::from(x)) as usize;
+    let sy = (i64::from(bounds.y) - i64::from(y)) as usize;
+    let pixels = target.pixels_mut();
+    for row in 0..bounds.height as usize {
+        let dst = (bounds.y as usize + row) * stride + bounds.x as usize * 4;
+        let src = (sy + row) * src_stride + sx * 4;
+        for col in 0..bounds.width as usize {
+            let s = &image.pixels()[src + col * 4..src + col * 4 + 4];
+            blend_over(
+                &mut pixels[dst + col * 4..dst + col * 4 + 4],
+                [s[0], s[1], s[2], s[3]],
+                1.0,
+            );
+        }
+    }
 }
 
 /// Coverage (0..=1) of a round brush of `radius` swept along `points`,
@@ -423,6 +440,39 @@ mod tests {
             image: patch,
         };
         assert!(render_op(&mut img, &outside, &aa()).is_empty());
+    }
+
+    #[test]
+    fn move_takes_current_pixels_and_clips() {
+        let mut img = canvas();
+        img.set_pixel(10, 10, RED);
+        img.set_pixel(11, 10, Color::rgb(0, 0, 255));
+        // Overlapping source and destination.
+        let op = DrawOp::Move {
+            rect: PixelRect::new(10, 10, 2, 1),
+            dx: 1,
+            dy: 0,
+        };
+        assert_eq!(
+            render_op(&mut img, &op, &aa()),
+            PixelRect::new(10, 10, 3, 1)
+        );
+        assert_eq!(img.pixel(10, 10), Some(Color::TRANSPARENT));
+        assert_eq!(img.pixel(11, 10), Some(RED));
+        assert_eq!(img.pixel(12, 10), Some(Color::rgb(0, 0, 255)));
+
+        // Content moved past the edge is dropped.
+        let op = DrawOp::Move {
+            rect: PixelRect::new(11, 10, 2, 1),
+            dx: 88,
+            dy: -10,
+        };
+        assert_eq!(
+            render_op(&mut img, &op, &aa()),
+            PixelRect::new(11, 0, 89, 11)
+        );
+        assert_eq!(img.pixel(99, 0), Some(RED));
+        assert_eq!(img.pixel(11, 10), Some(Color::TRANSPARENT));
     }
 
     #[test]

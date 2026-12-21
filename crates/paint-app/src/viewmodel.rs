@@ -8,7 +8,7 @@ use paint_domain::{
     CanvasSize, Color, DEFAULT_HISTORY_LIMIT, Document, DomainError, DrawOp, EditCommand, History,
     LayerContent, LayerId, PixelRect, Point, RasterImage, StrokeWidth, TextSize, Underlay,
 };
-use paint_engine::{FontLibrary, LayerCache, RenderOptions, compose_visible, crop};
+use paint_engine::{FontLibrary, LayerCache, RenderOptions, compose_visible, content_bounds, crop};
 use paint_tools::{ToolController, ToolEvent, ToolKind, ToolSettings};
 
 use crate::Services;
@@ -69,6 +69,19 @@ struct CopiedImage {
     image: Arc<RasterImage>,
     x: u32,
     y: u32,
+    /// What pasting it adds: the content without transparent margins
+    /// (shared by every paste).
+    content: Option<(PixelRect, Arc<RasterImage>)>,
+}
+
+/// `image` without its transparent margins and where that part is inside
+/// `image`; `None` when it is fully transparent.
+fn trim_transparent(image: &Arc<RasterImage>) -> Option<(PixelRect, Arc<RasterImage>)> {
+    let bounds = content_bounds(image)?;
+    if bounds == PixelRect::new(0, 0, image.width(), image.height()) {
+        return Some((bounds, Arc::clone(image)));
+    }
+    Some((bounds, Arc::new(crop(image, bounds)?)))
 }
 
 impl CopiedImage {
@@ -114,8 +127,6 @@ pub struct PaintViewModel {
     text_font: String,
     text_size: TextSize,
     copied: Option<CopiedImage>,
-    /// Content being moved with the right button (taken when the move starts).
-    move_image: Option<Arc<RasterImage>>,
 }
 
 impl PaintViewModel {
@@ -145,7 +156,6 @@ impl PaintViewModel {
             text_font: DEFAULT_FONT.to_owned(),
             text_size: TextSize::default(),
             copied: None,
-            move_image: None,
         };
         vm.rebuild_all_caches();
         vm
@@ -413,8 +423,10 @@ impl PaintViewModel {
             .get(&Document::DRAWING_LAYER)
             .and_then(|cache| crop(cache.raster(), rect));
         if let Some(image) = &image {
+            let image = Arc::new(image.clone());
             self.copied = Some(CopiedImage {
-                image: Arc::new(image.clone()),
+                content: trim_transparent(&image),
+                image,
                 x: rect.x,
                 y: rect.y,
             });
@@ -446,12 +458,21 @@ impl PaintViewModel {
         self.commit_text()?;
         let events = self.tools.cancel();
         self.apply_tool_events(events)?;
-        let (image, x, y) = match &self.copied {
-            Some(c) if c.matches(&image) => (Arc::clone(&c.image), c.x as i32, c.y as i32),
-            _ => (Arc::new(image), fallback.0, fallback.1),
-        };
         let area = PixelRect::new(0, 0, image.width(), image.height());
-        self.commit(Document::DRAWING_LAYER, DrawOp::Image { x, y, image })?;
+        let ((x, y), content) = match &self.copied {
+            Some(c) if c.matches(&image) => ((c.x as i32, c.y as i32), c.content.clone()),
+            _ => (fallback, trim_transparent(&Arc::new(image))),
+        };
+        // Transparent margins are not stored; a fully transparent image
+        // only selects its area.
+        if let Some((bounds, image)) = content {
+            let op = DrawOp::Image {
+                x: x + bounds.x as i32,
+                y: y + bounds.y as i32,
+                image,
+            };
+            self.commit(Document::DRAWING_LAYER, op)?;
+        }
         let events = self
             .tools
             .select(Some(area.translated(x, y, self.canvas())));
@@ -475,9 +496,7 @@ impl PaintViewModel {
             self.redo_states.push(state);
         }
         match command {
-            EditCommand::AddOp { layer, .. } | EditCommand::AddOps { layer, .. } => {
-                self.rebuild_cache(layer);
-            }
+            EditCommand::AddOp { layer, .. } => self.rebuild_cache(layer),
             EditCommand::ReplaceUnderlay { .. } => self.rebuild_all_caches(),
         }
         Ok(true)
@@ -495,13 +514,6 @@ impl PaintViewModel {
             EditCommand::AddOp { layer, op } => {
                 if let Some(cache) = self.caches.get_mut(&layer) {
                     cache.commit(&op);
-                }
-            }
-            EditCommand::AddOps { layer, ops } => {
-                if let Some(cache) = self.caches.get_mut(&layer) {
-                    for op in &ops {
-                        cache.commit(op);
-                    }
                 }
             }
             EditCommand::ReplaceUnderlay { .. } => self.rebuild_all_caches(),
@@ -599,24 +611,12 @@ impl PaintViewModel {
                     }
                 }
                 ToolEvent::CancelPreview => {
-                    self.move_image = None;
                     if let Some(cache) = self.caches.get_mut(&layer) {
                         cache.clear_preview();
                     }
                 }
                 ToolEvent::Commit(op) => self.commit(layer, op)?,
                 ToolEvent::Selection(_) => {}
-                ToolEvent::MovePreview { from, dx, dy } => {
-                    let ops = self.move_ops(from, dx, dy);
-                    if let Some(cache) = self.caches.get_mut(&layer) {
-                        cache.set_preview_ops(&ops);
-                    }
-                }
-                ToolEvent::MoveCommit { from, dx, dy } => {
-                    let ops = self.move_ops(from, dx, dy);
-                    self.move_image = None;
-                    self.commit_ops(layer, ops)?;
-                }
             }
         }
         Ok(())
@@ -631,52 +631,6 @@ impl PaintViewModel {
             match result {
                 Ok(()) => cache.commit(&op),
                 Err(_) => cache.clear_preview(),
-            }
-        }
-        result
-    }
-
-    /// Operations moving the drawing content of `from` by `(dx, dy)`. The
-    /// content is taken from the committed pixels when the move starts.
-    fn move_ops(&mut self, from: PixelRect, dx: i32, dy: i32) -> Vec<DrawOp> {
-        let image = match &self.move_image {
-            Some(image) => Arc::clone(image),
-            None => {
-                let Some(cache) = self.caches.get_mut(&Document::DRAWING_LAYER) else {
-                    return Vec::new();
-                };
-                cache.clear_preview();
-                let Some(image) = crop(cache.raster(), from).map(Arc::new) else {
-                    return Vec::new();
-                };
-                self.move_image = Some(Arc::clone(&image));
-                image
-            }
-        };
-        vec![
-            DrawOp::ClearRect { rect: from },
-            DrawOp::Image {
-                x: from.x as i32 + dx,
-                y: from.y as i32 + dy,
-                image,
-            },
-        ]
-    }
-
-    fn commit_ops(&mut self, layer: LayerId, ops: Vec<DrawOp>) -> Result<(), AppError> {
-        if ops.is_empty() {
-            return Ok(());
-        }
-        let result = self.execute(EditCommand::AddOps {
-            layer,
-            ops: ops.clone(),
-        });
-        if let Some(cache) = self.caches.get_mut(&layer) {
-            cache.clear_preview();
-            if result.is_ok() {
-                for op in &ops {
-                    cache.commit(op);
-                }
             }
         }
         result
@@ -1222,7 +1176,20 @@ mod tests {
         assert_eq!(vm.selection(), Some(PixelRect::new(25, 15, 11, 11)));
         assert_eq!(ops(&vm), 1);
         vm.pointer_released(Point::new(28.0, 18.0)).unwrap();
-        assert_eq!(ops(&vm), 3);
+        assert_eq!(ops(&vm), 2, "one move operation");
+        assert!(matches!(
+            vm.document().ops(Document::DRAWING_LAYER).unwrap()[1],
+            DrawOp::Move {
+                rect: PixelRect {
+                    x: 5,
+                    y: 5,
+                    width: 11,
+                    height: 11
+                },
+                dx: 20,
+                dy: 10
+            }
+        ));
         assert_eq!(vm.undo_len(), 2);
         assert_eq!(pixel(&vm, 30, 20), RED);
         assert_eq!(pixel(&vm, 10, 10), Color::TRANSPARENT);
@@ -1303,5 +1270,46 @@ mod tests {
             Some(PixelRect::new(0, 0, 4, 4)),
             "same image"
         );
+    }
+
+    fn image_ops(vm: &PaintViewModel) -> Vec<(i32, i32, Arc<RasterImage>)> {
+        vm.document()
+            .ops(Document::DRAWING_LAYER)
+            .unwrap()
+            .iter()
+            .filter_map(|op| match op {
+                DrawOp::Image { x, y, image } => Some((*x, *y, Arc::clone(image))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pasted_images_are_stored_without_transparent_margins() {
+        let (mut vm, _) = vm();
+        let mut external = RasterImage::transparent(CanvasSize::new(20, 10).unwrap());
+        external.set_pixel(3, 4, RED);
+        external.set_pixel(5, 6, RED);
+        vm.paste_image(external, (10, 10)).unwrap();
+        let images = image_ops(&vm);
+        assert_eq!(images.len(), 1);
+        assert_eq!((images[0].0, images[0].1), (13, 14));
+        assert_eq!(images[0].2.size(), CanvasSize::new(3, 3).unwrap());
+        assert_eq!(pixel(&vm, 15, 16), RED);
+        assert_eq!(
+            vm.selection(),
+            Some(PixelRect::new(10, 10, 20, 10)),
+            "whole area"
+        );
+
+        // Pasting the same copy twice shares its pixels.
+        red_dot(&mut vm);
+        select(&mut vm, (0.0, 0.0), (30.0, 30.0));
+        let copy = vm.copy_selection().unwrap().unwrap();
+        vm.paste_image(copy.clone(), (0, 0)).unwrap();
+        vm.paste_image(copy, (0, 0)).unwrap();
+        let images = image_ops(&vm);
+        assert_eq!(images.len(), 3);
+        assert!(Arc::ptr_eq(&images[1].2, &images[2].2));
     }
 }

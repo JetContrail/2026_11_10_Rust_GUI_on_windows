@@ -89,6 +89,15 @@ enum OpDto {
         color: [u8; 4],
         font: String,
     },
+    /// Version 2: moves the pixels of the rectangle by `(dx, dy)`.
+    Move {
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        dx: i32,
+        dy: i32,
+    },
     /// Version 2: bitmap at `(x, y)` (top-left), PNG encoded in Base64.
     Image {
         x: i32,
@@ -212,6 +221,14 @@ fn op_to_dto(op: &DrawOp) -> Result<OpDto, PersistenceError> {
             width: rect.width,
             height: rect.height,
         },
+        DrawOp::Move { rect, dx, dy } => OpDto::Move {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+            dx: *dx,
+            dy: *dy,
+        },
         DrawOp::Text {
             text,
             origin,
@@ -275,22 +292,21 @@ fn op_from_dto(dto: OpDto, canvas: CanvasSize) -> Result<DrawOp, PersistenceErro
             y,
             width,
             height,
-        } => {
-            // Ranges partly or fully outside the canvas are kept clipped:
-            // they remain after loading a smaller underlay (#40).
-            if width == 0
-                || height == 0
-                || x.checked_add(width).is_none()
-                || y.checked_add(height).is_none()
-            {
-                return Err(PersistenceError::InvalidFormat(
-                    "消去範囲が不正です".to_owned(),
-                ));
-            }
-            DrawOp::ClearRect {
-                rect: PixelRect::new(x, y, width, height).clamp_to(canvas),
-            }
-        }
+        } => DrawOp::ClearRect {
+            rect: rect_from_dto(x, y, width, height, canvas)?,
+        },
+        OpDto::Move {
+            x,
+            y,
+            width,
+            height,
+            dx,
+            dy,
+        } => DrawOp::Move {
+            rect: rect_from_dto(x, y, width, height, canvas)?,
+            dx,
+            dy,
+        },
         OpDto::Text {
             text,
             origin: [x, y],
@@ -325,6 +341,25 @@ fn op_from_dto(dto: OpDto, canvas: CanvasSize) -> Result<DrawOp, PersistenceErro
             }
         }
     })
+}
+
+/// Rectangle of `clear_rect` / `move`. Ranges partly or fully outside the
+/// canvas are kept clipped: they remain after loading a smaller underlay.
+fn rect_from_dto(
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    canvas: CanvasSize,
+) -> Result<PixelRect, PersistenceError> {
+    if width == 0
+        || height == 0
+        || x.checked_add(width).is_none()
+        || y.checked_add(height).is_none()
+    {
+        return Err(PersistenceError::InvalidFormat("範囲が不正です".to_owned()));
+    }
+    Ok(PixelRect::new(x, y, width, height).clamp_to(canvas))
 }
 
 /// [`ProjectStore`] reading and writing `.paint` JSON files.
@@ -409,6 +444,15 @@ mod tests {
             },
         )
         .unwrap();
+        doc.push_op(
+            layer,
+            DrawOp::Move {
+                rect: PixelRect::new(2, 3, 10, 8),
+                dx: -4,
+                dy: 30,
+            },
+        )
+        .unwrap();
         doc.set_layer_visible(layer, false).unwrap();
         doc
     }
@@ -457,6 +501,9 @@ mod tests {
         assert_eq!(ops[4]["type"], "image");
         assert_eq!(ops[4]["x"], -1);
         assert!(ops[4]["png_base64"].is_string());
+        assert_eq!(ops[5]["type"], "move");
+        assert_eq!(ops[5]["dx"], -4);
+        assert_eq!(ops[5]["dy"], 30);
     }
 
     #[test]
@@ -466,7 +513,7 @@ mod tests {
         value["layers"][1]["content"]["ops"]
             .as_array_mut()
             .unwrap()
-            .pop();
+            .truncate(4);
         let doc = decode_value(&value).unwrap();
         assert_eq!(doc.ops(Document::DRAWING_LAYER).unwrap().len(), 4);
     }
@@ -489,7 +536,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_contents() {
-        let cases: [(&str, serde_json::Value); 13] = [
+        let cases: [(&str, serde_json::Value); 14] = [
             ("/canvas/width", 0.into()),
             ("/canvas/width", 5000.into()),
             ("/layers/1/content/ops/0/width", 3.into()),
@@ -503,6 +550,7 @@ mod tests {
             ("/layers/1/content/ops/3/text", "".into()),
             ("/layers/1/content/ops/4/png_base64", "%%%".into()),
             ("/layers/1/content/ops/4/png_base64", "aGVsbG8=".into()),
+            ("/layers/1/content/ops/5/width", 0.into()),
         ];
         for (pointer, replacement) in cases {
             let mut value = json(&sample_document());
