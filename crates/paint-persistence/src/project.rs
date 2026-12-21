@@ -276,13 +276,20 @@ fn op_from_dto(dto: OpDto, canvas: CanvasSize) -> Result<DrawOp, PersistenceErro
             width,
             height,
         } => {
-            let rect = PixelRect::new(x, y, width, height);
-            if rect.is_empty() || rect.clamp_to(canvas) != rect {
+            // Ranges partly or fully outside the canvas are kept clipped:
+            // they remain after loading a smaller underlay (#40).
+            if width == 0
+                || height == 0
+                || x.checked_add(width).is_none()
+                || y.checked_add(height).is_none()
+            {
                 return Err(PersistenceError::InvalidFormat(
-                    "消去範囲がキャンバス外です".to_owned(),
+                    "消去範囲が不正です".to_owned(),
                 ));
             }
-            DrawOp::ClearRect { rect }
+            DrawOp::ClearRect {
+                rect: PixelRect::new(x, y, width, height).clamp_to(canvas),
+            }
         }
         OpDto::Text {
             text,
@@ -482,12 +489,13 @@ mod tests {
 
     #[test]
     fn rejects_invalid_contents() {
-        let cases: [(&str, serde_json::Value); 12] = [
+        let cases: [(&str, serde_json::Value); 13] = [
             ("/canvas/width", 0.into()),
             ("/canvas/width", 5000.into()),
             ("/layers/1/content/ops/0/width", 3.into()),
             ("/layers/1/content/ops/0/points", serde_json::json!([])),
-            ("/layers/1/content/ops/2/width", 1000.into()),
+            ("/layers/1/content/ops/2/width", 0.into()),
+            ("/layers/1/content/ops/2/x", u32::MAX.into()),
             ("/layers/0/content/png_base64", "%%%".into()),
             ("/layers/1/id", 0.into()),
             ("/layers/1/content/ops/3/size", 7.into()),
@@ -504,6 +512,22 @@ mod tests {
                 "{pointer} should be rejected"
             );
         }
+    }
+
+    #[test]
+    fn clear_rect_outside_canvas_is_clipped() {
+        let mut value = json(&sample_document());
+        *value.pointer_mut("/layers/1/content/ops/2/x").unwrap() = 60.into();
+        *value.pointer_mut("/layers/1/content/ops/2/width").unwrap() = 1000.into();
+        let doc = decode_value(&value).unwrap();
+        assert_eq!(
+            doc.ops(Document::DRAWING_LAYER).unwrap()[2],
+            DrawOp::ClearRect {
+                rect: PixelRect::new(60, 0, 4, 5)
+            }
+        );
+        *value.pointer_mut("/layers/1/content/ops/2/x").unwrap() = 500.into();
+        assert!(decode_value(&value).is_ok(), "fully outside is a no-op");
     }
 
     #[test]
