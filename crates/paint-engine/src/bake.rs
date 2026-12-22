@@ -12,16 +12,15 @@ const MAX_CANVAS: CanvasSize = CanvasSize {
     height: CanvasSize::MAX_DIMENSION,
 };
 
-/// Renders `ops` onto `base` and returns the result as the new base.
-///
-/// The base grows to hold everything the operations draw within the largest
-/// possible canvas, so content hidden outside the current canvas is kept.
-pub fn bake_ops(
-    base: Option<Arc<RasterImage>>,
+/// Size of the base after baking `ops` into `base`: large enough for
+/// everything drawn within the largest possible canvas. `None` when nothing
+/// is drawn there.
+pub fn baked_size(
+    base: Option<&RasterImage>,
     ops: &[DrawOp],
     options: &RenderOptions,
-) -> Option<Arc<RasterImage>> {
-    let old_area = base.as_ref().map_or_else(PixelRect::default, |b| {
+) -> Option<CanvasSize> {
+    let old_area = base.map_or_else(PixelRect::default, |b| {
         PixelRect::new(0, 0, b.width(), b.height())
     });
     let area = ops
@@ -30,7 +29,19 @@ pub fn bake_ops(
         .fold(old_area, |area, op| {
             area.union(op_bounds(op, MAX_CANVAS, options))
         });
-    let Ok(size) = CanvasSize::new(area.right(), area.bottom()) else {
+    CanvasSize::new(area.right(), area.bottom()).ok()
+}
+
+/// Renders `ops` onto `base` and returns the result as the new base.
+///
+/// The base grows to [`baked_size`], so content hidden outside the current
+/// canvas is kept.
+pub fn bake_ops(
+    base: Option<Arc<RasterImage>>,
+    ops: &[DrawOp],
+    options: &RenderOptions,
+) -> Option<Arc<RasterImage>> {
+    let Some(size) = baked_size(base.as_deref(), ops, options) else {
         return base;
     };
     let mut image = match base {

@@ -254,9 +254,10 @@ fn old_operations_are_baked_without_changing_the_picture() {
     drag(&mut vm, &[(350.0, 350.0)]); // hidden by the small underlay
     vm.import_image(&small).unwrap();
 
-    // One 200x200 canvas is as large as 4 of the images.
+    // The first bake needs 13 images (the base includes the hidden dot),
+    // later ones more than the 4 that fill one 200x200 canvas.
     let limit = DEFAULT_HISTORY_LIMIT;
-    paste_many(&mut vm, limit as i32 + 10);
+    paste_many(&mut vm, limit as i32 + 20);
     assert!(has_base(&vm));
     assert!(ops_len(&vm) >= limit && ops_len(&vm) < limit + 5);
 

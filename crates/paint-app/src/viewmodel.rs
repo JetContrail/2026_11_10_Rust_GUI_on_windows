@@ -9,8 +9,8 @@ use paint_domain::{
     LayerContent, LayerId, PixelRect, Point, RasterImage, StrokeWidth, TextSize, Underlay,
 };
 use paint_engine::{
-    FontLibrary, LayerCache, RenderOptions, bake_ops, compose_visible, content_bounds, crop,
-    ops_data_size,
+    FontLibrary, LayerCache, RenderOptions, bake_ops, baked_size, compose_visible, content_bounds,
+    crop, ops_data_size,
 };
 use paint_tools::{ToolController, ToolEvent, ToolKind, ToolSettings};
 
@@ -608,8 +608,9 @@ impl PaintViewModel {
     }
 
     /// Bakes the operations undo can no longer remove into the base image
-    /// of their layer once they use more memory than one canvas (#42). The
-    /// displayed pixels do not change, so the caches stay valid.
+    /// of their layer once they use more memory than one canvas (#42) and
+    /// than the base image would grow by. The displayed pixels do not
+    /// change, so the caches stay valid.
     fn bake_old_ops(&mut self) {
         let threshold = self.document.canvas().pixel_count() * 4;
         let layers: Vec<LayerId> = self.document.layers().iter().map(|l| l.id).collect();
@@ -627,8 +628,17 @@ impl PaintViewModel {
                     matches!(op, DrawOp::Text { font, text, .. } if !fonts.can_render(font, text))
                 })
                 .unwrap_or(count);
-            if ops_data_size(&old[..count]) > threshold {
-                let options = &self.render_options;
+            let old = &old[..count];
+            let data_size = ops_data_size(old);
+            if data_size <= threshold {
+                continue;
+            }
+            let options = &self.render_options;
+            let base = self.document.layer(id).and_then(|l| l.base());
+            let old_base = base.map_or(0, |b| b.pixels().len());
+            let new_base = baked_size(base.map(Arc::as_ref), old, options)
+                .map_or(0, |size| size.pixel_count() * 4);
+            if data_size > new_base.saturating_sub(old_base) {
                 // Only fails for raster layers, which have no operations.
                 let _ = self
                     .document
@@ -801,6 +811,27 @@ mod tests {
 
     fn ops(vm: &PaintViewModel) -> usize {
         vm.document().ops(Document::DRAWING_LAYER).unwrap().len()
+    }
+
+    #[test]
+    fn ops_are_not_baked_when_the_base_would_use_more_memory() {
+        // Two canvas-sized images hidden far outside the canvas.
+        let image = |x, y| DrawOp::Image {
+            x,
+            y,
+            image: Arc::new(RasterImage::filled(CANVAS, RED)),
+        };
+        let (mut vm, fake) = vm();
+        let path = PathBuf::from("hidden.paint");
+        for (x, y, baked) in [(3000, 3000, false), (0, 0, true)] {
+            let mut doc = Document::new(CANVAS);
+            for _ in 0..2 {
+                doc.push_op(Document::DRAWING_LAYER, image(x, y)).unwrap();
+            }
+            fake.save(&path, &doc).unwrap();
+            vm.open_project(&path).unwrap();
+            assert_eq!(ops(&vm), if baked { 0 } else { 2 });
+        }
     }
 
     #[test]
