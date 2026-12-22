@@ -56,6 +56,19 @@ impl DrawOp {
         }
     }
 
+    /// Approximate memory used by the operation in bytes, without the pixels
+    /// of [`DrawOp::Image`] (these may be shared between operations).
+    pub fn data_size(&self) -> usize {
+        let heap = match self {
+            Self::Stroke { points, .. } | Self::Erase { points, .. } => {
+                std::mem::size_of_val(points.as_slice())
+            }
+            Self::Text { text, font, .. } => text.len() + font.len(),
+            Self::ClearRect { .. } | Self::Move { .. } | Self::Image { .. } => 0,
+        };
+        std::mem::size_of::<Self>() + heap
+    }
+
     /// `true` when all coordinates are finite and strokes have a point.
     pub fn is_valid(&self) -> bool {
         match self {

@@ -46,7 +46,7 @@ Document
  └─ layers: Vec<Layer>             … 将来のレイヤー無制限化に備え Vec で保持
       Layer { id, name, visible, locked, content }
         content = LayerContent::Raster(Option<RasterImage>)   … 下絵 (locked = true)
-                | LayerContent::Vector(Vec<DrawOp>)           … 描画レイヤー
+                | LayerContent::Vector { base, ops }          … 描画レイヤー (base = 焼き込んだ画像、ops = Vec<DrawOp>)
 
 DrawOp = Stroke { color, width, points }    … ペン / 点 / 直線
        | Erase  { width, points }           … 通常消しゴム
@@ -88,9 +88,17 @@ sequenceDiagram
 - `Move` は範囲とずらす量だけを持ち、描画時にその時点のレイヤーの画素を切り出して動かす。移動 1 回で増えるメモリは数十バイト (画素の一時コピーは描画中だけ)
 - 貼り付けは画像の透明な余白を除いて `Image` にする。同じコピーを何度貼り付けても画素は共有する (`Arc`)
 - 右ドラッグは `ToolController` の `Moving` ジェスチャー (`Preview(Move)` / `Commit(Move)` イベント)
-- 古い操作の蓄積によるメモリ増加は #42 で扱う
 - クリップボードは `paint-ui` の `ImageClipboard` trait で抽象化し、本番は `SystemClipboard` (arboard、Windows クリップボード)、E2E テストはメモリ上の偽物を使う。ViewModel はクリップボードに依存しない
 - 最後にコピーした画像と位置を ViewModel が覚えておき、クリップボードから戻ってきた画像が同じなら元の位置に貼り付ける (透明度はクリップボードで失われることがあるため、不透明な画素の色だけで比較)。他のアプリの画像は表示中の左上に貼り付ける
+
+### 古い操作の焼き込み (#42)
+
+- Undo で戻せなくなった操作のデータ量がキャンバス 1 枚分 (幅×高さ×4 バイト) を超え、かつ土台画像 `base` の増加分より大きいとき、まとめて `base` に描画し、`ops` から削除する。判定は編集のたびとプロジェクトを開いたとき (`PaintViewModel::bake_old_ops`)
+- 対象は `History::bakeable_ops` が決める。Undo で戻せる直近 100 回分は焼き込まないので、この範囲の画像はメモリに残る
+- `base` はキャンバスの左上に合わせ、絵のある範囲まで広げる (最大 4096×4096 = 64 MiB)。小さい下絵で隠れた絵も残り、大きい下絵を開くと再び現れる
+- 移動元が現在のキャンバス (または Undo で戻れるキャンバス) の外にかかる `Move` は、キャンバスの大きさで結果が変わるため、それ以降の操作も含めて焼き込まない。移動元が収まるキャンバスに戻るか、保存して開き直すと再び対象になる
+- この PC に無いフォントや文字を使うテキスト以降の操作も焼き込まない。代替フォントの見た目で固定されるのを防ぎ、フォントのある PC で開けば元の見た目に戻る
+- 焼き込んだ部分は線や色の情報を失う。基準以下の絵はすべてベクタのまま残る
 
 ## 5. エラー処理とクラッシュ対策
 
@@ -103,7 +111,7 @@ sequenceDiagram
 | 将来機能 | 拡張方法 |
 |---|---|
 | レイヤー無制限化 | `Document.layers` は既に `Vec`。`EditCommand` にレイヤー追加/削除/並べ替えを追加し、レイヤーパネルにボタンを追加 |
-| PDF / SVG 出力 | `ImageExporter` と同様の port (`DocumentExporter`) を追加。描画内容がベクタ (`DrawOp`) なので SVG パスへ直接変換可能 |
+| PDF / SVG 出力 | `ImageExporter` と同様の port (`DocumentExporter`) を追加。描画内容がベクタ (`DrawOp`) なので SVG パスへ直接変換可能。焼き込んだ `base` は画像として埋め込む |
 | 図形描画 | `Tool` trait を実装した新ツール + `DrawOp` に `Shape` を追加 |
 | テキスト描画 | `DrawOp::Text` + テキストツール。ラスタ化は engine に追加 |
 | ブラシ機能 | `Stroke` に `brush: BrushKind` を追加し、engine のスタンプ関数を差し替え |

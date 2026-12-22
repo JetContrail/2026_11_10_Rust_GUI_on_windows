@@ -1,4 +1,4 @@
-//! `.paint` project format, version 2 (UTF-8 JSON, see `docs/FileFormat.md`).
+//! `.paint` project format, version 3 (UTF-8 JSON, see `docs/FileFormat.md`).
 //!
 //! The serialized structure is a set of private DTOs separate from the
 //! domain types, so the on-disk format can evolve (new `version`s) without
@@ -12,7 +12,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use paint_domain::ports::{PersistenceError, ProjectStore};
 use paint_domain::{
     CanvasSize, Color, Document, DrawOp, Layer, LayerContent, LayerId, PixelRect, Point,
-    StrokeWidth, TextSize,
+    RasterImage, StrokeWidth, TextSize,
 };
 use serde::{Deserialize, Serialize};
 
@@ -22,8 +22,9 @@ use crate::image_io::{decode_image, encode_png};
 /// Value of the `format` field identifying a project file.
 pub const FORMAT_ID: &str = "rust-paint-project";
 /// Current (and newest readable) format version. Version 2 added the
-/// `image` operation (cut / paste, #40).
-pub const FORMAT_VERSION: u32 = 2;
+/// `image` and `move` operations (cut / paste, #40), version 3 the base
+/// image of the drawing layer (#42).
+pub const FORMAT_VERSION: u32 = 3;
 /// Oldest readable format version.
 pub const MIN_FORMAT_VERSION: u32 = 1;
 /// File extension of project files (without the dot).
@@ -60,6 +61,9 @@ enum ContentDto {
         png_base64: Option<String>,
     },
     Vector {
+        /// Version 3: pixels below `ops`, PNG encoded in Base64.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_png_base64: Option<String>,
         ops: Vec<OpDto>,
     },
 }
@@ -150,15 +154,24 @@ pub fn decode_project(bytes: &[u8]) -> Result<Document, PersistenceError> {
     Ok(Document::from_parts(canvas, layers)?)
 }
 
+fn png_to_base64(image: &RasterImage) -> Result<String, PersistenceError> {
+    Ok(BASE64.encode(encode_png(image)?))
+}
+
+fn image_from_base64(png_base64: String) -> Result<Arc<RasterImage>, PersistenceError> {
+    let png = BASE64
+        .decode(png_base64)
+        .map_err(|e| PersistenceError::InvalidFormat(e.to_string()))?;
+    Ok(Arc::new(decode_image(&png)?))
+}
+
 fn layer_to_dto(layer: &Layer) -> Result<LayerDto, PersistenceError> {
     let content = match &layer.content {
         LayerContent::Raster(image) => ContentDto::Raster {
-            png_base64: image
-                .as_deref()
-                .map(|img| encode_png(img).map(|png| BASE64.encode(png)))
-                .transpose()?,
+            png_base64: image.as_deref().map(png_to_base64).transpose()?,
         },
-        LayerContent::Vector(ops) => ContentDto::Vector {
+        LayerContent::Vector { base, ops } => ContentDto::Vector {
+            base_png_base64: base.as_deref().map(png_to_base64).transpose()?,
             ops: ops.iter().map(op_to_dto).collect::<Result<_, _>>()?,
         },
     };
@@ -174,21 +187,18 @@ fn layer_to_dto(layer: &Layer) -> Result<LayerDto, PersistenceError> {
 fn layer_from_dto(dto: LayerDto, canvas: CanvasSize) -> Result<Layer, PersistenceError> {
     let content = match dto.content {
         ContentDto::Raster { png_base64 } => {
-            let image = png_base64
-                .map(|b64| {
-                    let png = BASE64
-                        .decode(b64)
-                        .map_err(|e| PersistenceError::InvalidFormat(e.to_string()))?;
-                    decode_image(&png)
-                })
-                .transpose()?;
-            LayerContent::Raster(image.map(Arc::new))
+            LayerContent::Raster(png_base64.map(image_from_base64).transpose()?)
         }
-        ContentDto::Vector { ops } => LayerContent::Vector(
-            ops.into_iter()
+        ContentDto::Vector {
+            base_png_base64,
+            ops,
+        } => LayerContent::Vector {
+            base: base_png_base64.map(image_from_base64).transpose()?,
+            ops: ops
+                .into_iter()
                 .map(|op| op_from_dto(op, canvas))
                 .collect::<Result<_, _>>()?,
-        ),
+        },
     };
     Ok(Layer {
         id: LayerId(dto.id),
@@ -245,7 +255,7 @@ fn op_to_dto(op: &DrawOp) -> Result<OpDto, PersistenceError> {
         DrawOp::Image { x, y, image } => OpDto::Image {
             x: *x,
             y: *y,
-            png_base64: BASE64.encode(encode_png(image)?),
+            png_base64: png_to_base64(image)?,
         },
     })
 }
@@ -330,16 +340,11 @@ fn op_from_dto(dto: OpDto, canvas: CanvasSize) -> Result<DrawOp, PersistenceErro
                 font,
             }
         }
-        OpDto::Image { x, y, png_base64 } => {
-            let png = BASE64
-                .decode(png_base64)
-                .map_err(|e| PersistenceError::InvalidFormat(e.to_string()))?;
-            DrawOp::Image {
-                x,
-                y,
-                image: Arc::new(decode_image(&png)?),
-            }
-        }
+        OpDto::Image { x, y, png_base64 } => DrawOp::Image {
+            x,
+            y,
+            image: image_from_base64(png_base64)?,
+        },
     })
 }
 
@@ -379,7 +384,7 @@ impl ProjectStore for JsonProjectStore {
 
 #[cfg(test)]
 mod tests {
-    use paint_domain::{RasterImage, Underlay};
+    use paint_domain::Underlay;
 
     use super::*;
 
@@ -483,7 +488,7 @@ mod tests {
     fn encodes_documented_layout() {
         let value = json(&sample_document());
         assert_eq!(value["format"], FORMAT_ID);
-        assert_eq!(value["version"], 2);
+        assert_eq!(value["version"], FORMAT_VERSION);
         assert_eq!(value["canvas"]["width"], 64);
         assert_eq!(value["layers"][0]["locked"], true);
         assert_eq!(value["layers"][0]["content"]["type"], "raster");
@@ -527,7 +532,7 @@ mod tests {
             Err(PersistenceError::InvalidFormat(_))
         ));
         let mut value = json(&sample_document());
-        value["version"] = 3.into();
+        value["version"] = (FORMAT_VERSION + 1).into();
         assert!(matches!(
             decode_value(&value),
             Err(PersistenceError::Unsupported(_))
@@ -610,5 +615,38 @@ mod tests {
             JsonProjectStore.load(&dir.path().join("missing.paint")),
             Err(PersistenceError::Io(_))
         ));
+    }
+
+    #[test]
+    fn base_image_round_trips_and_is_optional() {
+        let mut doc = sample_document();
+        assert!(
+            json(&doc)["layers"][1]["content"]
+                .get("base_png_base64")
+                .is_none()
+        );
+        // Larger than the canvas: keeps content hidden outside of it.
+        let size = CanvasSize::new(100, 60).unwrap();
+        let mut base = RasterImage::transparent(size);
+        base.set_pixel(99, 59, Color::rgba(1, 2, 3, 4));
+        doc.bake_ops(Document::DRAWING_LAYER, 1, |_, _| Some(Arc::new(base)))
+            .unwrap();
+        let value = json(&doc);
+        assert_eq!(value["version"], 3);
+        assert_eq!(decode_value(&value).unwrap(), doc);
+
+        let mut broken = value;
+        broken["layers"][1]["content"]["base_png_base64"] = "AAAA".into();
+        assert!(decode_value(&broken).is_err());
+    }
+
+    #[test]
+    fn reads_versions_1_and_2() {
+        let doc = sample_document();
+        for version in [1, 2] {
+            let mut value = json(&doc);
+            value["version"] = version.into();
+            assert_eq!(decode_value(&value).unwrap(), doc);
+        }
     }
 }

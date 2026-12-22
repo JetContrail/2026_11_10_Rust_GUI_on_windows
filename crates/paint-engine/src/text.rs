@@ -75,6 +75,17 @@ impl FontLibrary {
             .clone()
     }
 
+    /// `true` when `family` is installed and every character of `text` has a
+    /// glyph, i.e. the text looks as intended on this PC.
+    pub fn can_render(&self, family: &str, text: &str) -> bool {
+        let chain = self.chain(family);
+        self.face(family).is_some()
+            && text
+                .chars()
+                .filter(|c| !c.is_control())
+                .all(|c| chain.iter().any(|f| f.glyph_id(c).0 != 0))
+    }
+
     /// `family` followed by the installed fallback families.
     fn chain(&self, family: &str) -> Vec<Arc<FontVec>> {
         std::iter::once(family)
@@ -298,6 +309,14 @@ mod tests {
             TextSize::default(),
         );
         assert_ne!(placed[0].font.glyph_id(star).0, 0);
+    }
+
+    #[test]
+    fn can_render_needs_the_family_and_all_glyphs() {
+        let lib = FontLibrary::new(Arc::new(TestFonts));
+        assert!(lib.can_render("Ubuntu", "Hi\n\u{2B50}"));
+        assert!(!lib.can_render("Ubuntu", "\u{3042}"));
+        assert!(!lib.can_render("Not Installed", "Hi"));
     }
 
     #[test]

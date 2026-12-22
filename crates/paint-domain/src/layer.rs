@@ -11,8 +11,14 @@ pub struct LayerId(pub u32);
 pub enum LayerContent {
     /// Bitmap layer (used for the underlay image). `None` = empty.
     Raster(Option<Arc<RasterImage>>),
-    /// Drawing layer: ordered draw operations.
-    Vector(Vec<DrawOp>),
+    /// Drawing layer: ordered draw operations on top of `base`, the pixels
+    /// of older operations that were baked (#42). `base` is anchored at the
+    /// top-left corner and may be smaller or larger than the canvas; it also
+    /// keeps content outside the canvas.
+    Vector {
+        base: Option<Arc<RasterImage>>,
+        ops: Vec<DrawOp>,
+    },
 }
 
 /// One layer of the document. Layers are stored bottom to top.
@@ -43,13 +49,24 @@ impl Layer {
             name: "描画".to_owned(),
             visible: true,
             locked: false,
-            content: LayerContent::Vector(Vec::new()),
+            content: LayerContent::Vector {
+                base: None,
+                ops: Vec::new(),
+            },
         }
     }
 
     pub fn ops(&self) -> Option<&[DrawOp]> {
         match &self.content {
-            LayerContent::Vector(ops) => Some(ops),
+            LayerContent::Vector { ops, .. } => Some(ops),
+            LayerContent::Raster(_) => None,
+        }
+    }
+
+    /// Baked pixels below the operations of a vector layer.
+    pub fn base(&self) -> Option<&Arc<RasterImage>> {
+        match &self.content {
+            LayerContent::Vector { base, .. } => base.as_ref(),
             LayerContent::Raster(_) => None,
         }
     }
@@ -57,7 +74,7 @@ impl Layer {
     pub fn image(&self) -> Option<&Arc<RasterImage>> {
         match &self.content {
             LayerContent::Raster(image) => image.as_ref(),
-            LayerContent::Vector(_) => None,
+            LayerContent::Vector { .. } => None,
         }
     }
 }

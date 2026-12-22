@@ -57,7 +57,7 @@ impl Document {
                         });
                     }
                 }
-                LayerContent::Vector(_) => vectors += 1,
+                LayerContent::Vector { .. } => vectors += 1,
             }
         }
         if rasters != 1 {
@@ -100,7 +100,7 @@ impl Document {
         self.layers
             .iter()
             .rev()
-            .find(|l| !l.locked && matches!(l.content, LayerContent::Vector(_)))
+            .find(|l| !l.locked && matches!(l.content, LayerContent::Vector { .. }))
     }
 
     pub fn ops(&self, id: LayerId) -> Option<&[DrawOp]> {
@@ -119,7 +119,7 @@ impl Document {
             return Err(DomainError::LayerLocked(id));
         }
         match &mut layer.content {
-            LayerContent::Vector(ops) => {
+            LayerContent::Vector { ops, .. } => {
                 ops.push(op);
                 Ok(())
             }
@@ -130,7 +130,27 @@ impl Document {
     /// Removes and returns the last draw operation of a vector layer.
     pub fn pop_op(&mut self, id: LayerId) -> Result<Option<DrawOp>, DomainError> {
         match &mut self.layer_mut(id)?.content {
-            LayerContent::Vector(ops) => Ok(ops.pop()),
+            LayerContent::Vector { ops, .. } => Ok(ops.pop()),
+            LayerContent::Raster(_) => Err(DomainError::NotAVectorLayer(id)),
+        }
+    }
+
+    /// Removes the oldest `count` operations of a vector layer and replaces
+    /// its base with what `bake` makes of the previous base and them.
+    pub fn bake_ops(
+        &mut self,
+        id: LayerId,
+        count: usize,
+        bake: impl FnOnce(Option<Arc<RasterImage>>, &[DrawOp]) -> Option<Arc<RasterImage>>,
+    ) -> Result<(), DomainError> {
+        match &mut self.layer_mut(id)?.content {
+            LayerContent::Vector { base, ops } => {
+                let count = count.min(ops.len());
+                *base = bake(base.take(), &ops[..count]);
+                ops.drain(..count);
+                ops.shrink_to_fit();
+                Ok(())
+            }
             LayerContent::Raster(_) => Err(DomainError::NotAVectorLayer(id)),
         }
     }
@@ -214,6 +234,31 @@ mod tests {
         assert_eq!(doc.pop_op(Document::DRAWING_LAYER).unwrap(), Some(dot()));
         assert_eq!(doc.pop_op(Document::DRAWING_LAYER).unwrap(), None);
         assert!(doc.push_op(LayerId(9), dot()).is_err());
+    }
+
+    #[test]
+    fn bake_ops_moves_the_oldest_ops_into_the_base() {
+        let mut doc = Document::default();
+        for _ in 0..3 {
+            doc.push_op(Document::DRAWING_LAYER, dot()).unwrap();
+        }
+        let image = Arc::new(RasterImage::filled(
+            CanvasSize::new(2, 2).unwrap(),
+            Color::BLACK,
+        ));
+        doc.bake_ops(Document::DRAWING_LAYER, 2, |base, ops| {
+            assert!(base.is_none());
+            assert_eq!(ops, [dot(), dot()]);
+            Some(image.clone())
+        })
+        .unwrap();
+        let layer = doc.layer(Document::DRAWING_LAYER).unwrap();
+        assert_eq!(layer.base(), Some(&image));
+        assert_eq!(layer.ops().unwrap().len(), 1);
+        assert!(
+            doc.bake_ops(Document::UNDERLAY_LAYER, 1, |base, _| base)
+                .is_err()
+        );
     }
 
     #[test]

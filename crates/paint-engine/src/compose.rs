@@ -2,14 +2,19 @@ use paint_domain::{CanvasSize, Document, DrawOp, LayerContent, RasterImage};
 
 use crate::blend::blend_over;
 use crate::raster::{RenderOptions, render_op};
+use crate::region::copy_top_left;
 
-/// Renders the operations of a vector layer onto a transparent raster.
+/// Renders a vector layer: `base` (baked pixels), then `ops` in order.
 pub fn render_vector_layer(
     canvas: CanvasSize,
+    base: Option<&RasterImage>,
     ops: &[DrawOp],
     options: &RenderOptions,
 ) -> RasterImage {
     let mut image = RasterImage::transparent(canvas);
+    if let Some(base) = base {
+        copy_top_left(base, &mut image);
+    }
     for op in ops {
         render_op(&mut image, op, options);
     }
@@ -30,8 +35,8 @@ pub fn compose_visible(
         match &layer.content {
             LayerContent::Raster(Some(image)) => blend_image(&mut out, image),
             LayerContent::Raster(None) => {}
-            LayerContent::Vector(ops) => {
-                let rendered = render_vector_layer(canvas, ops, options);
+            LayerContent::Vector { base, ops } => {
+                let rendered = render_vector_layer(canvas, base.as_deref(), ops, options);
                 blend_image(&mut out, &rendered);
             }
         }
@@ -118,7 +123,7 @@ mod tests {
                 rect: paint_domain::PixelRect::new(0, 0, 5, 10),
             },
         ];
-        let img = render_vector_layer(size, &ops, &RenderOptions::default());
+        let img = render_vector_layer(size, None, &ops, &RenderOptions::default());
         assert_eq!(img.pixel(2, 2), Some(Color::TRANSPARENT));
         assert_eq!(img.pixel(7, 7), Some(Color::BLACK));
     }

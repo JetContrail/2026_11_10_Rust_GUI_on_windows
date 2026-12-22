@@ -1,5 +1,6 @@
 use paint_domain::{CanvasSize, DrawOp, PixelRect, RasterImage};
 
+use crate::compose::render_vector_layer;
 use crate::raster::{RenderOptions, op_bounds, render_op};
 use crate::region::{extract_region, write_region};
 
@@ -36,13 +37,10 @@ impl LayerCache {
         self.raster.size()
     }
 
-    /// Re-renders everything from `ops` (used after undo/redo/load).
-    pub fn rebuild(&mut self, canvas: CanvasSize, ops: &[DrawOp]) {
-        self.raster = RasterImage::transparent(canvas);
+    /// Re-renders everything from `base` and `ops` (used after undo/redo/load).
+    pub fn rebuild(&mut self, canvas: CanvasSize, base: Option<&RasterImage>, ops: &[DrawOp]) {
+        self.raster = render_vector_layer(canvas, base, ops, &self.options);
         self.preview_backup = None;
-        for op in ops {
-            render_op(&mut self.raster, op, &self.options);
-        }
         self.dirty = Some(PixelRect::new(0, 0, canvas.width, canvas.height));
     }
 
@@ -159,9 +157,9 @@ mod tests {
             incremental.commit(op);
         }
         let mut rebuilt = LayerCache::new(size(), RenderOptions::default());
-        rebuilt.rebuild(size(), &ops);
+        rebuilt.rebuild(size(), None, &ops);
         assert_eq!(incremental.raster(), rebuilt.raster());
-        rebuilt.rebuild(CanvasSize::new(8, 8).unwrap(), &[]);
+        rebuilt.rebuild(CanvasSize::new(8, 8).unwrap(), None, &[]);
         assert_eq!(rebuilt.canvas(), CanvasSize::new(8, 8).unwrap());
     }
 }
