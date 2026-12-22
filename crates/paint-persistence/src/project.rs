@@ -1,4 +1,4 @@
-//! `.paint` project format, version 1 (UTF-8 JSON, see `docs/FileFormat.md`).
+//! `.paint` project format, version 2 (UTF-8 JSON, see `docs/FileFormat.md`).
 //!
 //! The serialized structure is a set of private DTOs separate from the
 //! domain types, so the on-disk format can evolve (new `version`s) without
@@ -21,8 +21,11 @@ use crate::image_io::{decode_image, encode_png};
 
 /// Value of the `format` field identifying a project file.
 pub const FORMAT_ID: &str = "rust-paint-project";
-/// Current (and newest readable) format version.
-pub const FORMAT_VERSION: u32 = 1;
+/// Current (and newest readable) format version. Version 2 added the
+/// `image` operation (cut / paste, #40).
+pub const FORMAT_VERSION: u32 = 2;
+/// Oldest readable format version.
+pub const MIN_FORMAT_VERSION: u32 = 1;
 /// File extension of project files (without the dot).
 pub const PROJECT_EXTENSION: &str = "paint";
 
@@ -86,6 +89,21 @@ enum OpDto {
         color: [u8; 4],
         font: String,
     },
+    /// Version 2: moves the pixels of the rectangle by `(dx, dy)`.
+    Move {
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        dx: i32,
+        dy: i32,
+    },
+    /// Version 2: bitmap at `(x, y)` (top-left), PNG encoded in Base64.
+    Image {
+        x: i32,
+        y: i32,
+        png_base64: String,
+    },
 }
 
 /// Serializes a document to `.paint` bytes.
@@ -117,9 +135,9 @@ pub fn decode_project(bytes: &[u8]) -> Result<Document, PersistenceError> {
             "お絵描きプロジェクトファイルではありません".to_owned(),
         ));
     }
-    if dto.version != FORMAT_VERSION {
+    if !(MIN_FORMAT_VERSION..=FORMAT_VERSION).contains(&dto.version) {
         return Err(PersistenceError::Unsupported(format!(
-            "プロジェクト形式 version {} (対応: {FORMAT_VERSION})",
+            "プロジェクト形式 version {} (対応: {MIN_FORMAT_VERSION}〜{FORMAT_VERSION})",
             dto.version
         )));
     }
@@ -141,7 +159,7 @@ fn layer_to_dto(layer: &Layer) -> Result<LayerDto, PersistenceError> {
                 .transpose()?,
         },
         LayerContent::Vector(ops) => ContentDto::Vector {
-            ops: ops.iter().map(op_to_dto).collect(),
+            ops: ops.iter().map(op_to_dto).collect::<Result<_, _>>()?,
         },
     };
     Ok(LayerDto {
@@ -181,9 +199,9 @@ fn layer_from_dto(dto: LayerDto, canvas: CanvasSize) -> Result<Layer, Persistenc
     })
 }
 
-fn op_to_dto(op: &DrawOp) -> OpDto {
+fn op_to_dto(op: &DrawOp) -> Result<OpDto, PersistenceError> {
     let points = |pts: &[Point]| pts.iter().map(|p| [p.x, p.y]).collect();
-    match op {
+    Ok(match op {
         DrawOp::Stroke {
             color,
             width,
@@ -203,6 +221,14 @@ fn op_to_dto(op: &DrawOp) -> OpDto {
             width: rect.width,
             height: rect.height,
         },
+        DrawOp::Move { rect, dx, dy } => OpDto::Move {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+            dx: *dx,
+            dy: *dy,
+        },
         DrawOp::Text {
             text,
             origin,
@@ -216,7 +242,12 @@ fn op_to_dto(op: &DrawOp) -> OpDto {
             color: color.to_array(),
             font: font.clone(),
         },
-    }
+        DrawOp::Image { x, y, image } => OpDto::Image {
+            x: *x,
+            y: *y,
+            png_base64: BASE64.encode(encode_png(image)?),
+        },
+    })
 }
 
 fn op_from_dto(dto: OpDto, canvas: CanvasSize) -> Result<DrawOp, PersistenceError> {
@@ -261,15 +292,21 @@ fn op_from_dto(dto: OpDto, canvas: CanvasSize) -> Result<DrawOp, PersistenceErro
             y,
             width,
             height,
-        } => {
-            let rect = PixelRect::new(x, y, width, height);
-            if rect.is_empty() || rect.clamp_to(canvas) != rect {
-                return Err(PersistenceError::InvalidFormat(
-                    "消去範囲がキャンバス外です".to_owned(),
-                ));
-            }
-            DrawOp::ClearRect { rect }
-        }
+        } => DrawOp::ClearRect {
+            rect: rect_from_dto(x, y, width, height, canvas)?,
+        },
+        OpDto::Move {
+            x,
+            y,
+            width,
+            height,
+            dx,
+            dy,
+        } => DrawOp::Move {
+            rect: rect_from_dto(x, y, width, height, canvas)?,
+            dx,
+            dy,
+        },
         OpDto::Text {
             text,
             origin: [x, y],
@@ -293,7 +330,36 @@ fn op_from_dto(dto: OpDto, canvas: CanvasSize) -> Result<DrawOp, PersistenceErro
                 font,
             }
         }
+        OpDto::Image { x, y, png_base64 } => {
+            let png = BASE64
+                .decode(png_base64)
+                .map_err(|e| PersistenceError::InvalidFormat(e.to_string()))?;
+            DrawOp::Image {
+                x,
+                y,
+                image: Arc::new(decode_image(&png)?),
+            }
+        }
     })
+}
+
+/// Rectangle of `clear_rect` / `move`. Ranges partly or fully outside the
+/// canvas are kept clipped: they remain after loading a smaller underlay.
+fn rect_from_dto(
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    canvas: CanvasSize,
+) -> Result<PixelRect, PersistenceError> {
+    if width == 0
+        || height == 0
+        || x.checked_add(width).is_none()
+        || y.checked_add(height).is_none()
+    {
+        return Err(PersistenceError::InvalidFormat("範囲が不正です".to_owned()));
+    }
+    Ok(PixelRect::new(x, y, width, height).clamp_to(canvas))
 }
 
 /// [`ProjectStore`] reading and writing `.paint` JSON files.
@@ -367,6 +433,26 @@ mod tests {
             },
         )
         .unwrap();
+        let mut pasted = RasterImage::transparent(CanvasSize::new(3, 2).unwrap());
+        pasted.set_pixel(1, 1, Color::rgba(9, 8, 7, 100));
+        doc.push_op(
+            layer,
+            DrawOp::Image {
+                x: -1,
+                y: 40,
+                image: Arc::new(pasted),
+            },
+        )
+        .unwrap();
+        doc.push_op(
+            layer,
+            DrawOp::Move {
+                rect: PixelRect::new(2, 3, 10, 8),
+                dx: -4,
+                dy: 30,
+            },
+        )
+        .unwrap();
         doc.set_layer_visible(layer, false).unwrap();
         doc
     }
@@ -397,7 +483,7 @@ mod tests {
     fn encodes_documented_layout() {
         let value = json(&sample_document());
         assert_eq!(value["format"], FORMAT_ID);
-        assert_eq!(value["version"], 1);
+        assert_eq!(value["version"], 2);
         assert_eq!(value["canvas"]["width"], 64);
         assert_eq!(value["layers"][0]["locked"], true);
         assert_eq!(value["layers"][0]["content"]["type"], "raster");
@@ -412,6 +498,24 @@ mod tests {
         assert_eq!(ops[1]["width"], 16);
         assert_eq!(ops[2]["type"], "clear_rect");
         assert_eq!(ops[2]["height"], 5);
+        assert_eq!(ops[4]["type"], "image");
+        assert_eq!(ops[4]["x"], -1);
+        assert!(ops[4]["png_base64"].is_string());
+        assert_eq!(ops[5]["type"], "move");
+        assert_eq!(ops[5]["dx"], -4);
+        assert_eq!(ops[5]["dy"], 30);
+    }
+
+    #[test]
+    fn reads_version_1_files() {
+        let mut value = json(&sample_document());
+        value["version"] = 1.into();
+        value["layers"][1]["content"]["ops"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(4);
+        let doc = decode_value(&value).unwrap();
+        assert_eq!(doc.ops(Document::DRAWING_LAYER).unwrap().len(), 4);
     }
 
     #[test]
@@ -423,7 +527,7 @@ mod tests {
             Err(PersistenceError::InvalidFormat(_))
         ));
         let mut value = json(&sample_document());
-        value["version"] = 2.into();
+        value["version"] = 3.into();
         assert!(matches!(
             decode_value(&value),
             Err(PersistenceError::Unsupported(_))
@@ -432,17 +536,21 @@ mod tests {
 
     #[test]
     fn rejects_invalid_contents() {
-        let cases: [(&str, serde_json::Value); 10] = [
+        let cases: [(&str, serde_json::Value); 14] = [
             ("/canvas/width", 0.into()),
             ("/canvas/width", 5000.into()),
             ("/layers/1/content/ops/0/width", 3.into()),
             ("/layers/1/content/ops/0/points", serde_json::json!([])),
-            ("/layers/1/content/ops/2/width", 1000.into()),
+            ("/layers/1/content/ops/2/width", 0.into()),
+            ("/layers/1/content/ops/2/x", u32::MAX.into()),
             ("/layers/0/content/png_base64", "%%%".into()),
             ("/layers/1/id", 0.into()),
             ("/layers/1/content/ops/3/size", 7.into()),
             ("/layers/1/content/ops/3/size", 401.into()),
             ("/layers/1/content/ops/3/text", "".into()),
+            ("/layers/1/content/ops/4/png_base64", "%%%".into()),
+            ("/layers/1/content/ops/4/png_base64", "aGVsbG8=".into()),
+            ("/layers/1/content/ops/5/width", 0.into()),
         ];
         for (pointer, replacement) in cases {
             let mut value = json(&sample_document());
@@ -452,6 +560,22 @@ mod tests {
                 "{pointer} should be rejected"
             );
         }
+    }
+
+    #[test]
+    fn clear_rect_outside_canvas_is_clipped() {
+        let mut value = json(&sample_document());
+        *value.pointer_mut("/layers/1/content/ops/2/x").unwrap() = 60.into();
+        *value.pointer_mut("/layers/1/content/ops/2/width").unwrap() = 1000.into();
+        let doc = decode_value(&value).unwrap();
+        assert_eq!(
+            doc.ops(Document::DRAWING_LAYER).unwrap()[2],
+            DrawOp::ClearRect {
+                rect: PixelRect::new(60, 0, 4, 5)
+            }
+        );
+        *value.pointer_mut("/layers/1/content/ops/2/x").unwrap() = 500.into();
+        assert!(decode_value(&value).is_ok(), "fully outside is a no-op");
     }
 
     #[test]

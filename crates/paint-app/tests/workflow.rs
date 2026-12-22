@@ -176,3 +176,38 @@ fn text_is_saved_and_reloaded() {
         before.as_slice()
     );
 }
+
+#[test]
+fn cut_paste_and_move_are_saved_and_reloaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cut.paint");
+    let mut vm = new_vm();
+    vm.set_color(BLUE);
+    vm.set_pen_width(StrokeWidth::Px8);
+    drag(&mut vm, &[(20.0, 20.0)]);
+
+    vm.select_tool(ToolKind::Select);
+    drag(&mut vm, &[(10.0, 10.0), (30.0, 30.0)]);
+    let image = vm.copy_selection().unwrap().unwrap();
+    vm.cut_selection().unwrap();
+    assert_eq!(drawing_pixel(&vm, 20, 20).a, 0);
+    // An external image (not the copied one) goes to the given position.
+    let other = RasterImage::filled(CanvasSize::new(4, 4).unwrap(), Color::WHITE);
+    vm.paste_image(other, (100, 50)).unwrap();
+    vm.paste_image(image, (0, 0)).unwrap();
+    assert_eq!(drawing_pixel(&vm, 20, 20), BLUE, "copied image goes back");
+    assert!(vm.secondary_pressed(Point::new(20.0, 20.0)).unwrap());
+    vm.pointer_released(Point::new(60.0, 40.0)).unwrap();
+    assert_eq!(drawing_pixel(&vm, 60, 40), BLUE);
+    assert_eq!(drawing_pixel(&vm, 20, 20).a, 0);
+    assert_eq!(drawing_pixel(&vm, 101, 51), Color::WHITE);
+    vm.save_project_as(&path).unwrap();
+
+    let mut reloaded = new_vm();
+    reloaded.open_project(&path).unwrap();
+    assert_eq!(reloaded.document(), vm.document());
+    assert_eq!(
+        reloaded.render_export(ExportMode::DrawingOnly),
+        vm.render_export(ExportMode::DrawingOnly)
+    );
+}

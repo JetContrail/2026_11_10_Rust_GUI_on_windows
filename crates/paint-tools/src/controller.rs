@@ -36,6 +36,13 @@ enum Gesture {
     Selecting {
         anchor: Point,
     },
+    /// Right-button drag of the selected content.
+    Moving {
+        start: Point,
+        from: PixelRect,
+        dx: i32,
+        dy: i32,
+    },
 }
 
 /// State machine turning pointer input into [`ToolEvent`]s.
@@ -49,6 +56,8 @@ pub struct ToolController {
     gesture: Gesture,
     selection: Option<PixelRect>,
     shift: bool,
+    /// Canvas size of the last move gesture (to clip the moved selection).
+    canvas: Option<CanvasSize>,
 }
 
 impl Default for ToolController {
@@ -65,6 +74,7 @@ impl ToolController {
             gesture: Gesture::Idle,
             selection: None,
             shift: false,
+            canvas: None,
         }
     }
 
@@ -80,8 +90,23 @@ impl ToolController {
         &mut self.settings
     }
 
-    pub const fn selection(&self) -> Option<PixelRect> {
-        self.selection
+    /// The selection; while its content is being moved, the rectangle at
+    /// the current destination (clipped to the canvas).
+    pub fn selection(&self) -> Option<PixelRect> {
+        match self.gesture {
+            Gesture::Moving { from, dx, dy, .. } => self.moved_rect(from, dx, dy),
+            _ => self.selection,
+        }
+    }
+
+    /// Replaces the selection (e.g. with the pasted area).
+    pub fn select(&mut self, rect: Option<PixelRect>) -> Option<ToolEvent> {
+        self.set_selection(rect.filter(|r| !r.is_empty()))
+    }
+
+    fn moved_rect(&self, from: PixelRect, dx: i32, dy: i32) -> Option<PixelRect> {
+        let canvas = self.canvas?;
+        Some(from.translated(dx, dy, canvas)).filter(|r| !r.is_empty())
     }
 
     /// `true` while a drag gesture is in progress.
@@ -138,6 +163,28 @@ impl ToolController {
         events
     }
 
+    /// Secondary (right) button pressed at `p`: starts moving the selected
+    /// content when `p` is inside the selection. Returns nothing otherwise
+    /// (and while another gesture is in progress).
+    pub fn secondary_press(&mut self, p: Point, canvas: CanvasSize) -> Vec<ToolEvent> {
+        if self.is_active() || !p.is_finite() || p.x < 0.0 || p.y < 0.0 {
+            return Vec::new();
+        }
+        if let Some(from) = self
+            .selection
+            .filter(|r| r.contains(p.x.floor() as u32, p.y.floor() as u32))
+        {
+            self.canvas = Some(canvas);
+            self.gesture = Gesture::Moving {
+                start: p,
+                from,
+                dx: 0,
+                dy: 0,
+            };
+        }
+        Vec::new()
+    }
+
     /// Pointer moved to `p` while the button is held.
     pub fn drag(&mut self, p: Point, canvas: CanvasSize) -> Vec<ToolEvent> {
         if !p.is_finite() {
@@ -172,6 +219,23 @@ impl ToolController {
                 let rect = (!rect.is_empty()).then_some(rect);
                 self.set_selection(rect).into_iter().collect()
             }
+            Gesture::Moving {
+                start,
+                from,
+                dx,
+                dy,
+            } => {
+                let offset = (clamp_offset(p.x - start.x), clamp_offset(p.y - start.y));
+                if offset == (*dx, *dy) {
+                    return Vec::new();
+                }
+                (*dx, *dy) = offset;
+                vec![ToolEvent::Preview(DrawOp::Move {
+                    rect: *from,
+                    dx: *dx,
+                    dy: *dy,
+                })]
+            }
         }
     }
 
@@ -180,6 +244,16 @@ impl ToolController {
     pub fn release(&mut self, p: Point, canvas: CanvasSize) -> Vec<ToolEvent> {
         let mut events = self.drag(p, canvas);
         let gesture = std::mem::replace(&mut self.gesture, Gesture::Idle);
+        if let Gesture::Moving { from, dx, dy, .. } = gesture {
+            if (dx, dy) == (0, 0) {
+                events.push(ToolEvent::CancelPreview);
+            } else {
+                events.push(ToolEvent::Commit(DrawOp::Move { rect: from, dx, dy }));
+                let moved = self.moved_rect(from, dx, dy);
+                events.extend(self.set_selection(moved));
+            }
+            return events;
+        }
         if let Some(points) = gesture_points(gesture) {
             events.extend(self.make_stroke(points).map(ToolEvent::Commit));
         }
@@ -189,7 +263,9 @@ impl ToolController {
     /// Aborts the gesture in progress (e.g. pointer capture lost).
     pub fn cancel(&mut self) -> Vec<ToolEvent> {
         match std::mem::replace(&mut self.gesture, Gesture::Idle) {
-            Gesture::Stroke { .. } | Gesture::Line { .. } => vec![ToolEvent::CancelPreview],
+            Gesture::Stroke { .. } | Gesture::Line { .. } | Gesture::Moving { .. } => {
+                vec![ToolEvent::CancelPreview]
+            }
             Gesture::Idle | Gesture::Selecting { .. } => Vec::new(),
         }
     }
@@ -200,6 +276,16 @@ impl ToolController {
         self.selection
             .filter(|rect| !rect.is_empty())
             .map(|rect| ToolEvent::Commit(DrawOp::ClearRect { rect }))
+    }
+
+    /// Cancels a right-button move in progress (the selection stays where
+    /// it was).
+    pub fn cancel_move(&mut self) -> Vec<ToolEvent> {
+        if matches!(self.gesture, Gesture::Moving { .. }) {
+            self.cancel()
+        } else {
+            Vec::new()
+        }
     }
 
     /// Clears the selection (Esc).
@@ -275,8 +361,15 @@ fn gesture_points(gesture: Gesture) -> Option<Vec<Point>> {
             push_point(&mut points, end);
             Some(points)
         }
-        Gesture::Idle | Gesture::Selecting { .. } => None,
+        Gesture::Idle | Gesture::Selecting { .. } | Gesture::Moving { .. } => None,
     }
+}
+
+/// Rounds a move distance to whole pixels. Larger distances than the
+/// maximum canvas size move the content off the canvas anyway.
+fn clamp_offset(d: f32) -> i32 {
+    let max = CanvasSize::MAX_DIMENSION as f32 * 2.0;
+    d.round().clamp(-max, max) as i32
 }
 
 #[cfg(test)]
@@ -578,5 +671,108 @@ mod tests {
         }
         let events = t.release(pt(99.0, 0.0), CANVAS);
         assert!(committed(&events)[0].points().len() > 500);
+    }
+
+    fn selected(rect: PixelRect) -> ToolController {
+        let mut t = pen();
+        t.select(Some(rect));
+        t
+    }
+
+    #[test]
+    fn right_drag_inside_selection_moves_content() {
+        let rect = PixelRect::new(10, 10, 20, 20);
+        let mut t = selected(rect);
+        assert!(t.secondary_press(pt(15.0, 15.0), CANVAS).is_empty());
+        assert!(t.is_active());
+        assert_eq!(
+            t.drag(pt(20.4, 12.6), CANVAS),
+            [ToolEvent::Preview(DrawOp::Move {
+                rect,
+                dx: 5,
+                dy: -2
+            })]
+        );
+        assert!(t.drag(pt(20.2, 12.8), CANVAS).is_empty(), "same offset");
+        assert_eq!(t.selection(), Some(PixelRect::new(15, 8, 20, 20)));
+        let events = t.release(pt(25.0, 12.6), CANVAS);
+        let moved = PixelRect::new(20, 8, 20, 20);
+        assert_eq!(
+            events,
+            [
+                ToolEvent::Preview(DrawOp::Move {
+                    rect,
+                    dx: 10,
+                    dy: -2
+                }),
+                ToolEvent::Commit(DrawOp::Move {
+                    rect,
+                    dx: 10,
+                    dy: -2
+                }),
+                ToolEvent::Selection(Some(moved)),
+            ]
+        );
+        assert_eq!(t.selection(), Some(moved));
+        assert!(!t.is_active());
+    }
+
+    #[test]
+    fn moved_selection_is_clipped_to_canvas() {
+        let mut t = selected(PixelRect::new(80, 60, 20, 20));
+        t.secondary_press(pt(85.0, 65.0), CANVAS);
+        let events = t.release(pt(95.0, 65.0), CANVAS);
+        assert!(events.contains(&ToolEvent::Selection(Some(PixelRect::new(90, 60, 10, 20)))));
+        let mut t = selected(PixelRect::new(0, 0, 10, 10));
+        t.secondary_press(pt(5.0, 5.0), CANVAS);
+        t.release(pt(500.0, 5.0), CANVAS);
+        assert_eq!(t.selection(), None, "moved completely off the canvas");
+    }
+
+    #[test]
+    fn right_drag_outside_selection_or_without_movement_does_nothing() {
+        let rect = PixelRect::new(10, 10, 20, 20);
+        let mut t = selected(rect);
+        assert!(t.secondary_press(pt(40.0, 40.0), CANVAS).is_empty());
+        assert!(!t.is_active());
+        assert!(t.drag(pt(50.0, 50.0), CANVAS).is_empty());
+        assert!(committed(&t.release(pt(50.0, 50.0), CANVAS)).is_empty());
+
+        t.secondary_press(pt(15.0, 15.0), CANVAS);
+        assert_eq!(
+            t.release(pt(15.2, 15.2), CANVAS),
+            [ToolEvent::CancelPreview]
+        );
+        assert_eq!(t.selection(), Some(rect));
+
+        let mut none = pen();
+        assert!(none.secondary_press(pt(15.0, 15.0), CANVAS).is_empty());
+        assert!(!none.is_active());
+    }
+
+    #[test]
+    fn move_can_be_cancelled_and_ignores_busy_gestures() {
+        let rect = PixelRect::new(10, 10, 20, 20);
+        let mut t = selected(rect);
+        t.secondary_press(pt(15.0, 15.0), CANVAS);
+        t.drag(pt(30.0, 30.0), CANVAS);
+        assert_eq!(t.cancel(), [ToolEvent::CancelPreview]);
+        assert_eq!(t.selection(), Some(rect));
+
+        t.press(pt(50.0, 50.0), CANVAS); // pen stroke in progress
+        assert!(t.secondary_press(pt(15.0, 15.0), CANVAS).is_empty());
+        let events = t.release(pt(50.0, 50.0), CANVAS);
+        assert_eq!(committed(&events).len(), 1, "pen stroke unaffected");
+    }
+
+    #[test]
+    fn cancel_move_only_cancels_moves() {
+        let mut t = selected(PixelRect::new(10, 10, 20, 20));
+        t.press(pt(50.0, 50.0), CANVAS);
+        assert!(t.cancel_move().is_empty(), "pen stroke continues");
+        t.cancel();
+        t.secondary_press(pt(15.0, 15.0), CANVAS);
+        assert_eq!(t.cancel_move(), [ToolEvent::CancelPreview]);
+        assert!(!t.is_active());
     }
 }

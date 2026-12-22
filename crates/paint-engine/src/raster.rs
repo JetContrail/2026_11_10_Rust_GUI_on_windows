@@ -1,6 +1,7 @@
 use paint_domain::{CanvasSize, DrawOp, PixelRect, Point, RasterImage};
 
 use crate::blend::{blend_over, erase};
+use crate::region::crop;
 use crate::text::{FontLibrary, text_bounds, text_mask};
 
 /// Rendering quality options and resources.
@@ -35,7 +36,17 @@ pub fn op_bounds(op: &DrawOp, canvas: CanvasSize, options: &RenderOptions) -> Pi
             font,
             ..
         } => text_bounds(&options.fonts, font, text, *origin, *size, canvas),
+        DrawOp::Move { rect, dx, dy } => rect
+            .clamp_to(canvas)
+            .union(rect.translated(*dx, *dy, canvas)),
+        DrawOp::Image { x, y, image } => image_bounds(*x, *y, image, canvas),
     }
+}
+
+/// Canvas area covered by `image` placed at `(x, y)`.
+fn image_bounds(x: i32, y: i32, image: &RasterImage, canvas: CanvasSize) -> PixelRect {
+    let at_origin = PixelRect::new(0, 0, image.width(), image.height());
+    at_origin.translated(x, y, canvas)
 }
 
 fn stroke_bounds(points: &[Point], radius: f32, canvas: CanvasSize) -> PixelRect {
@@ -82,14 +93,7 @@ pub fn render_op(target: &mut RasterImage, op: &DrawOp, options: &RenderOptions)
             let mask = coverage_mask(points, width.px() as f32 / 2.0, bounds, options);
             apply_mask(target, bounds, &mask, erase);
         }
-        DrawOp::ClearRect { rect } => {
-            let stride = target.width() as usize * 4;
-            let rect = rect.clamp_to(canvas);
-            for y in rect.y..rect.bottom() {
-                let start = y as usize * stride + rect.x as usize * 4;
-                target.pixels_mut()[start..start + rect.width as usize * 4].fill(0);
-            }
-        }
+        DrawOp::ClearRect { rect } => clear_rect(target, *rect),
         DrawOp::Text {
             text,
             origin,
@@ -107,8 +111,48 @@ pub fn render_op(target: &mut RasterImage, op: &DrawOp, options: &RenderOptions)
                 blend_over(px, color.to_array(), c);
             });
         }
+        DrawOp::Move { rect, dx, dy } => {
+            let rect = rect.clamp_to(canvas);
+            if let Some(content) = crop(target, rect) {
+                clear_rect(target, rect);
+                draw_image(target, rect.x as i32 + dx, rect.y as i32 + dy, &content);
+            }
+        }
+        DrawOp::Image { x, y, image } => draw_image(target, *x, *y, image),
     }
     bounds
+}
+
+fn clear_rect(target: &mut RasterImage, rect: PixelRect) {
+    let stride = target.width() as usize * 4;
+    let rect = rect.clamp_to(target.size());
+    for y in rect.y..rect.bottom() {
+        let start = y as usize * stride + rect.x as usize * 4;
+        target.pixels_mut()[start..start + rect.width as usize * 4].fill(0);
+    }
+}
+
+/// Draws `image` over `target` with its top-left pixel at `(x, y)`.
+fn draw_image(target: &mut RasterImage, x: i32, y: i32, image: &RasterImage) {
+    let bounds = image_bounds(x, y, image, target.size());
+    let stride = target.width() as usize * 4;
+    let src_stride = image.width() as usize * 4;
+    // Offset of the bounds inside the source image.
+    let sx = (i64::from(bounds.x) - i64::from(x)) as usize;
+    let sy = (i64::from(bounds.y) - i64::from(y)) as usize;
+    let pixels = target.pixels_mut();
+    for row in 0..bounds.height as usize {
+        let dst = (bounds.y as usize + row) * stride + bounds.x as usize * 4;
+        let src = (sy + row) * src_stride + sx * 4;
+        for col in 0..bounds.width as usize {
+            let s = &image.pixels()[src + col * 4..src + col * 4 + 4];
+            blend_over(
+                &mut pixels[dst + col * 4..dst + col * 4 + 4],
+                [s[0], s[1], s[2], s[3]],
+                1.0,
+            );
+        }
+    }
 }
 
 /// Coverage (0..=1) of a round brush of `radius` swept along `points`,
@@ -347,6 +391,88 @@ mod tests {
             &aa(),
         );
         assert!(outside.is_empty());
+    }
+
+    #[test]
+    fn image_is_drawn_over_content_and_clipped() {
+        let mut img = RasterImage::filled(CanvasSize::new(10, 10).unwrap(), RED);
+        let mut patch = RasterImage::transparent(CanvasSize::new(4, 3).unwrap());
+        patch.set_pixel(0, 0, Color::rgb(0, 0, 255));
+        patch.set_pixel(3, 2, Color::rgb(0, 255, 0));
+        let patch = std::sync::Arc::new(patch);
+        let op = DrawOp::Image {
+            x: 2,
+            y: 5,
+            image: patch.clone(),
+        };
+        let dirty = render_op(&mut img, &op, &aa());
+        assert_eq!(dirty, PixelRect::new(2, 5, 4, 3));
+        assert_eq!(img.pixel(2, 5), Some(Color::rgb(0, 0, 255)));
+        assert_eq!(img.pixel(5, 7), Some(Color::rgb(0, 255, 0)));
+        assert_eq!(
+            img.pixel(3, 5),
+            Some(RED),
+            "transparent pixels keep content"
+        );
+
+        // Partly outside (negative origin and beyond the right edge).
+        let mut img = canvas();
+        let op = DrawOp::Image {
+            x: -3,
+            y: -2,
+            image: patch.clone(),
+        };
+        assert_eq!(render_op(&mut img, &op, &aa()), PixelRect::new(0, 0, 1, 1));
+        assert_eq!(img.pixel(0, 0), Some(Color::rgb(0, 255, 0)));
+        let op = DrawOp::Image {
+            x: 98,
+            y: 99,
+            image: patch.clone(),
+        };
+        assert_eq!(
+            render_op(&mut img, &op, &aa()),
+            PixelRect::new(98, 99, 2, 1)
+        );
+        assert_eq!(img.pixel(98, 99), Some(Color::rgb(0, 0, 255)));
+        let outside = DrawOp::Image {
+            x: 500,
+            y: -500,
+            image: patch,
+        };
+        assert!(render_op(&mut img, &outside, &aa()).is_empty());
+    }
+
+    #[test]
+    fn move_takes_current_pixels_and_clips() {
+        let mut img = canvas();
+        img.set_pixel(10, 10, RED);
+        img.set_pixel(11, 10, Color::rgb(0, 0, 255));
+        // Overlapping source and destination.
+        let op = DrawOp::Move {
+            rect: PixelRect::new(10, 10, 2, 1),
+            dx: 1,
+            dy: 0,
+        };
+        assert_eq!(
+            render_op(&mut img, &op, &aa()),
+            PixelRect::new(10, 10, 3, 1)
+        );
+        assert_eq!(img.pixel(10, 10), Some(Color::TRANSPARENT));
+        assert_eq!(img.pixel(11, 10), Some(RED));
+        assert_eq!(img.pixel(12, 10), Some(Color::rgb(0, 0, 255)));
+
+        // Content moved past the edge is dropped.
+        let op = DrawOp::Move {
+            rect: PixelRect::new(11, 10, 2, 1),
+            dx: 88,
+            dy: -10,
+        };
+        assert_eq!(
+            render_op(&mut img, &op, &aa()),
+            PixelRect::new(11, 0, 89, 11)
+        );
+        assert_eq!(img.pixel(99, 0), Some(RED));
+        assert_eq!(img.pixel(11, 10), Some(Color::TRANSPARENT));
     }
 
     #[test]

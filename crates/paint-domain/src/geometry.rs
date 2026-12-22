@@ -94,6 +94,20 @@ impl PixelRect {
         )
     }
 
+    /// The rectangle moved by `(dx, dy)`, clipped to the canvas (empty when
+    /// it leaves the canvas completely).
+    pub fn translated(self, dx: i32, dy: i32, canvas: CanvasSize) -> Self {
+        let clip = |start: u32, len: u32, delta: i32, max: u32| -> (u32, u32) {
+            let lo = (i64::from(start) + i64::from(delta)).clamp(0, i64::from(max));
+            let hi =
+                (i64::from(start) + i64::from(len) + i64::from(delta)).clamp(0, i64::from(max));
+            (lo as u32, (hi - lo).max(0) as u32)
+        };
+        let (x, width) = clip(self.x, self.width, dx, canvas.width);
+        let (y, height) = clip(self.y, self.height, dy, canvas.height);
+        Self::new(x, y, width, height)
+    }
+
     /// Clamps the rectangle to the canvas bounds.
     pub fn clamp_to(self, canvas: CanvasSize) -> Self {
         let x = self.x.min(canvas.width);
@@ -144,6 +158,16 @@ mod tests {
         let r = PixelRect::new(90, 40, 20, 20).clamp_to(CANVAS);
         assert_eq!(r, PixelRect::new(90, 40, 10, 10));
         assert!(PixelRect::new(200, 0, 5, 5).clamp_to(CANVAS).is_empty());
+    }
+
+    #[test]
+    fn translated_is_clipped_to_canvas() {
+        let r = PixelRect::new(10, 10, 20, 20);
+        assert_eq!(r.translated(5, -3, CANVAS), PixelRect::new(15, 7, 20, 20));
+        assert_eq!(r.translated(-15, 0, CANVAS), PixelRect::new(0, 10, 15, 20));
+        assert_eq!(r.translated(85, 35, CANVAS), PixelRect::new(95, 45, 5, 5));
+        assert!(r.translated(-100, 0, CANVAS).is_empty());
+        assert!(r.translated(0, 1000, CANVAS).is_empty());
     }
 
     #[test]

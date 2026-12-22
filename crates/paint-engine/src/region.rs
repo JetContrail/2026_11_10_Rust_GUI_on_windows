@@ -1,4 +1,4 @@
-use paint_domain::{PixelRect, RasterImage};
+use paint_domain::{CanvasSize, PixelRect, RasterImage};
 
 /// Copies the pixels of `rect` (clamped to the image) into a tightly packed
 /// RGBA buffer, e.g. for partial GPU texture updates.
@@ -12,6 +12,31 @@ pub fn extract_region(image: &RasterImage, rect: PixelRect) -> Vec<u8> {
         out.extend_from_slice(&image.pixels()[start..start + row_len]);
     }
     out
+}
+
+/// The pixels of `rect` (clamped to the image) as a new image; `None` when
+/// the rectangle is empty.
+pub fn crop(image: &RasterImage, rect: PixelRect) -> Option<RasterImage> {
+    let rect = rect.clamp_to(image.size());
+    let size = CanvasSize::new(rect.width, rect.height).ok()?;
+    RasterImage::from_rgba(size, extract_region(image, rect)).ok()
+}
+
+/// Smallest rectangle containing every pixel that is not fully
+/// transparent; `None` for a fully transparent image.
+pub fn content_bounds(image: &RasterImage) -> Option<PixelRect> {
+    let width = image.width() as usize;
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (u32::MAX, u32::MAX, 0, 0);
+    for (i, px) in image.pixels().as_chunks::<4>().0.iter().enumerate() {
+        if px[3] != 0 {
+            let (x, y) = ((i % width) as u32, (i / width) as u32);
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+    }
+    (min_x <= max_x).then(|| PixelRect::new(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1))
 }
 
 /// Copies `rect` from `src` to the same place in `dst` (images of equal size).
@@ -69,6 +94,25 @@ mod tests {
     fn extract_clamps_to_image() {
         let img = RasterImage::transparent(CanvasSize::new(4, 4).unwrap());
         assert_eq!(extract_region(&img, PixelRect::new(3, 3, 10, 10)).len(), 4);
+    }
+
+    #[test]
+    fn crop_returns_the_clamped_rect() {
+        let mut img = RasterImage::transparent(CanvasSize::new(4, 4).unwrap());
+        img.set_pixel(3, 3, Color::WHITE);
+        let cropped = crop(&img, PixelRect::new(2, 2, 10, 10)).unwrap();
+        assert_eq!(cropped.size(), CanvasSize::new(2, 2).unwrap());
+        assert_eq!(cropped.pixel(1, 1), Some(Color::WHITE));
+        assert!(crop(&img, PixelRect::new(4, 0, 2, 2)).is_none());
+    }
+
+    #[test]
+    fn content_bounds_skip_transparent_margins() {
+        let mut img = RasterImage::transparent(CanvasSize::new(6, 5).unwrap());
+        assert_eq!(content_bounds(&img), None);
+        img.set_pixel(1, 3, Color::rgba(0, 0, 0, 1));
+        img.set_pixel(4, 2, Color::WHITE);
+        assert_eq!(content_bounds(&img), Some(PixelRect::new(1, 2, 4, 2)));
     }
 
     #[test]

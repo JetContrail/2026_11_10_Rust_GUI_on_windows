@@ -3,12 +3,14 @@
 
 mod app;
 mod canvas;
+mod clipboard;
 mod dialogs;
 mod fonts;
 pub mod i18n;
 mod text_ui;
 
 pub use app::{APP_TITLE, PaintApp};
+pub use clipboard::{ImageClipboard, SystemClipboard};
 pub use dialogs::{FileDialogs, NativeDialogs};
 pub use fonts::install_system_fonts;
 
