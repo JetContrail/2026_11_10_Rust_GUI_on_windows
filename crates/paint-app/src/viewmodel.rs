@@ -615,8 +615,19 @@ impl PaintViewModel {
         let layers: Vec<LayerId> = self.document.layers().iter().map(|l| l.id).collect();
         for id in layers {
             let count = self.history.bakeable_ops(&self.document, id);
-            let old = self.document.ops(id).and_then(|ops| ops.get(..count));
-            if old.is_some_and(|ops| ops_data_size(ops) > threshold) {
+            let Some(old) = self.document.ops(id).and_then(|ops| ops.get(..count)) else {
+                continue;
+            };
+            // Text drawn with a substitute font must stay text: it looks
+            // right again on a PC that has the font.
+            let fonts = &self.render_options.fonts;
+            let count = old
+                .iter()
+                .position(|op| {
+                    matches!(op, DrawOp::Text { font, text, .. } if !fonts.can_render(font, text))
+                })
+                .unwrap_or(count);
+            if ops_data_size(&old[..count]) > threshold {
                 let options = &self.render_options;
                 // Only fails for raster layers, which have no operations.
                 let _ = self
@@ -790,6 +801,32 @@ mod tests {
 
     fn ops(vm: &PaintViewModel) -> usize {
         vm.document().ops(Document::DRAWING_LAYER).unwrap().len()
+    }
+
+    #[test]
+    fn text_in_a_missing_font_is_not_baked() {
+        let image = |red| DrawOp::Image {
+            x: 0,
+            y: 0,
+            image: Arc::new(RasterImage::filled(CANVAS, Color::rgb(red, 0, 0))),
+        };
+        let text = DrawOp::Text {
+            text: "abc".to_owned(),
+            origin: Point::new(1.0, 1.0),
+            size: TextSize::default(),
+            color: RED,
+            font: "Not Installed".to_owned(),
+        };
+        let mut doc = Document::new(CANVAS);
+        for op in [image(1), image(2), text.clone(), image(3), image(4)] {
+            doc.push_op(Document::DRAWING_LAYER, op).unwrap();
+        }
+        let (mut vm, fake) = vm();
+        let path = PathBuf::from("text.paint");
+        fake.save(&path, &doc).unwrap();
+        vm.open_project(&path).unwrap();
+        let ops = vm.document().ops(Document::DRAWING_LAYER).unwrap();
+        assert_eq!(ops, [text, image(3), image(4)]);
     }
 
     #[test]
