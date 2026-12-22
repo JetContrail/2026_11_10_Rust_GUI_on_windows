@@ -507,6 +507,25 @@ fn paste_external_image_at_cursor_and_fallback_to_visible_top_left() {
         Some(PixelRect::new(150, 90, 3, 2))
     );
 
+    // Cursor on the exact right/bottom border of the canvas is outside the
+    // pixel bounds and falls back to visible top-left.
+    let canvas = h.state().view_model().canvas();
+    let yellow = Color::rgb(255, 255, 0);
+    *clipboard.0.lock().unwrap() =
+        Some(RasterImage::filled(CanvasSize::new(3, 2).unwrap(), yellow));
+    h.event(Event::PointerMoved(screen(&h, canvas.width as f32, 90.0)));
+    h.run();
+    ctrl(&mut h, Key::V);
+    let image = h
+        .state()
+        .view_model()
+        .render_export(ExportMode::DrawingOnly);
+    assert_eq!(image.pixel(0, 0), Some(yellow));
+    assert_eq!(
+        h.state().view_model().selection(),
+        Some(PixelRect::new(0, 0, 3, 2))
+    );
+
     // Edit -> Paste from the menu falls back to visible top-left.
     let red = Color::rgb(255, 0, 0);
     *clipboard.0.lock().unwrap() = Some(RasterImage::filled(CanvasSize::new(3, 2).unwrap(), red));

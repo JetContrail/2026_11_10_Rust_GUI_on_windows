@@ -151,7 +151,7 @@ impl PaintApp {
         if paste {
             let origin = self
                 .canvas
-                .paste_origin(ctx.input(|i| i.pointer.hover_pos()));
+                .paste_origin(ctx.input(|i| i.pointer.hover_pos()), self.vm.canvas());
             self.paste_at(origin);
         }
         if open {
