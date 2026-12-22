@@ -6,7 +6,9 @@ use std::path::Path;
 
 use paint_app::{ExportMode, PaintViewModel, Services};
 use paint_domain::ports::{ImageExporter, ImageImporter};
-use paint_domain::{CanvasSize, Color, Document, Point, RasterImage, StrokeWidth};
+use paint_domain::{
+    CanvasSize, Color, DEFAULT_HISTORY_LIMIT, Document, Point, RasterImage, StrokeWidth,
+};
 use paint_persistence::{FileImageImporter, JsonProjectStore, PngExporter, encode_png};
 use paint_tools::ToolKind;
 
@@ -210,4 +212,92 @@ fn cut_paste_and_move_are_saved_and_reloaded() {
         reloaded.render_export(ExportMode::DrawingOnly),
         vm.render_export(ExportMode::DrawingOnly)
     );
+}
+
+fn ops_len(vm: &PaintViewModel) -> usize {
+    vm.document().ops(Document::DRAWING_LAYER).unwrap().len()
+}
+
+fn has_base(vm: &PaintViewModel) -> bool {
+    let layer = vm.document().layer(Document::DRAWING_LAYER).unwrap();
+    layer.base().is_some()
+}
+
+fn write_underlay(path: &Path, width: u32, height: u32) {
+    let size = CanvasSize::new(width, height).unwrap();
+    let image = RasterImage::filled(size, Color::WHITE);
+    std::fs::write(path, encode_png(&image).unwrap()).unwrap();
+}
+
+/// Pastes `count` different images of 100x100 px at `(i, i)`.
+fn paste_many(vm: &mut PaintViewModel, count: i32) {
+    for i in 0..count {
+        let image = RasterImage::filled(
+            CanvasSize::new(100, 100).unwrap(),
+            Color::rgb((i % 256) as u8, 0, 0),
+        );
+        vm.paste_image(image, (i % 100, i % 100)).unwrap();
+    }
+}
+
+#[test]
+fn old_operations_are_baked_without_changing_the_picture() {
+    let dir = tempfile::tempdir().unwrap();
+    let small = dir.path().join("small.png");
+    let large = dir.path().join("large.png");
+    write_underlay(&small, 200, 200);
+    write_underlay(&large, 400, 400);
+
+    let mut vm = new_vm();
+    vm.set_color(BLUE);
+    vm.set_pen_width(StrokeWidth::Px8);
+    drag(&mut vm, &[(350.0, 350.0)]); // hidden by the small underlay
+    vm.import_image(&small).unwrap();
+
+    // One 200x200 canvas is as large as 4 of the images.
+    let limit = DEFAULT_HISTORY_LIMIT;
+    paste_many(&mut vm, limit as i32 + 10);
+    assert!(has_base(&vm));
+    assert!(ops_len(&vm) >= limit && ops_len(&vm) < limit + 5);
+
+    // The incrementally updated display equals a full re-render.
+    let before = vm.render_export(ExportMode::DrawingOnly);
+    let shown = vm.layer_cache(Document::DRAWING_LAYER).unwrap().raster();
+    assert_eq!(shown, &before);
+
+    // Undo still works for the full history and redo restores everything.
+    for _ in 0..limit {
+        assert!(vm.undo().unwrap());
+    }
+    assert!(!vm.undo().unwrap());
+    assert_eq!(drawing_pixel(&vm, 9, 9), Color::rgb(9, 0, 0));
+    for _ in 0..limit {
+        assert!(vm.redo().unwrap());
+    }
+    assert_eq!(vm.render_export(ExportMode::DrawingOnly), before);
+
+    // Reloading bakes the rest; the picture stays the same and unmodified.
+    let path = dir.path().join("baked.paint");
+    vm.save_project_as(&path).unwrap();
+    let mut reloaded = new_vm();
+    reloaded.open_project(&path).unwrap();
+    assert_eq!(ops_len(&reloaded), 0);
+    assert!(!reloaded.is_modified());
+    assert_eq!(reloaded.render_export(ExportMode::DrawingOnly), before);
+
+    // Content hidden outside the canvas comes back with a larger underlay.
+    for vm in [&mut vm, &mut reloaded] {
+        vm.import_image(&large).unwrap();
+        assert_eq!(drawing_pixel(vm, 350, 350), BLUE);
+    }
+}
+
+#[test]
+fn small_drawings_stay_vector() {
+    let mut vm = new_vm();
+    for i in 0..DEFAULT_HISTORY_LIMIT + 50 {
+        drag(&mut vm, &[(i as f32, 10.0), (i as f32, 40.0)]);
+    }
+    assert!(!has_base(&vm));
+    assert_eq!(ops_len(&vm), DEFAULT_HISTORY_LIMIT + 50);
 }

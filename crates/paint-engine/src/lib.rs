@@ -4,6 +4,7 @@
 //! round, optionally anti-aliased brush, keeps per-layer raster caches for
 //! fast incremental display updates and composes layers for export.
 
+mod bake;
 mod blend;
 mod cache;
 mod compose;
@@ -11,6 +12,7 @@ mod raster;
 mod region;
 mod text;
 
+pub use bake::{bake_ops, ops_data_size};
 pub use cache::LayerCache;
 pub use compose::{compose_visible, render_vector_layer};
 pub use raster::{RenderOptions, op_bounds, render_op};

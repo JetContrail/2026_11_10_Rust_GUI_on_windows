@@ -8,7 +8,10 @@ use paint_domain::{
     CanvasSize, Color, DEFAULT_HISTORY_LIMIT, Document, DomainError, DrawOp, EditCommand, History,
     LayerContent, LayerId, PixelRect, Point, RasterImage, StrokeWidth, TextSize, Underlay,
 };
-use paint_engine::{FontLibrary, LayerCache, RenderOptions, compose_visible, content_bounds, crop};
+use paint_engine::{
+    FontLibrary, LayerCache, RenderOptions, bake_ops, compose_visible, content_bounds, crop,
+    ops_data_size,
+};
 use paint_tools::{ToolController, ToolEvent, ToolKind, ToolSettings};
 
 use crate::Services;
@@ -157,6 +160,7 @@ impl PaintViewModel {
             text_size: TextSize::default(),
             copied: None,
         };
+        vm.bake_old_ops();
         vm.rebuild_all_caches();
         vm
     }
@@ -566,6 +570,7 @@ impl PaintViewModel {
         self.history.clear();
         self.undo_states.clear();
         self.redo_states.clear();
+        self.bake_old_ops();
         self.saved_state = 0;
         self.project_path = Some(path.to_owned());
         self.rebuild_all_caches();
@@ -583,7 +588,7 @@ impl PaintViewModel {
     pub fn render_export(&self, mode: ExportMode) -> paint_domain::RasterImage {
         compose_visible(&self.document, &self.render_options, |layer| match mode {
             ExportMode::VisibleLayers => true,
-            ExportMode::DrawingOnly => matches!(layer.content, LayerContent::Vector(_)),
+            ExportMode::DrawingOnly => matches!(layer.content, LayerContent::Vector { .. }),
         })
     }
 
@@ -598,7 +603,27 @@ impl PaintViewModel {
         self.undo_states.push(self.next_state);
         self.next_state += 1;
         self.redo_states.clear();
+        self.bake_old_ops();
         Ok(())
+    }
+
+    /// Bakes the operations undo can no longer remove into the base image
+    /// of their layer once they use more memory than one canvas (#42). The
+    /// displayed pixels do not change, so the caches stay valid.
+    fn bake_old_ops(&mut self) {
+        let threshold = self.document.canvas().pixel_count() * 4;
+        let layers: Vec<LayerId> = self.document.layers().iter().map(|l| l.id).collect();
+        for id in layers {
+            let count = self.history.bakeable_ops(&self.document, id);
+            let old = self.document.ops(id).and_then(|ops| ops.get(..count));
+            if old.is_some_and(|ops| ops_data_size(ops) > threshold) {
+                let options = &self.render_options;
+                // Only fails for raster layers, which have no operations.
+                let _ = self
+                    .document
+                    .bake_ops(id, count, |base, ops| bake_ops(base, ops, options));
+            }
+        }
     }
 
     fn apply_tool_events(&mut self, events: Vec<ToolEvent>) -> Result<(), AppError> {
@@ -638,8 +663,11 @@ impl PaintViewModel {
 
     fn rebuild_cache(&mut self, id: LayerId) {
         let canvas = self.document.canvas();
-        if let (Some(cache), Some(ops)) = (self.caches.get_mut(&id), self.document.ops(id)) {
-            cache.rebuild(canvas, ops);
+        if let Some(cache) = self.caches.get_mut(&id)
+            && let Some(layer) = self.document.layer(id)
+            && let Some(ops) = layer.ops()
+        {
+            cache.rebuild(canvas, layer.base().map(Arc::as_ref), ops);
         }
     }
 
@@ -653,7 +681,7 @@ impl PaintViewModel {
             .filter_map(|layer| {
                 let ops = layer.ops()?;
                 let mut cache = LayerCache::new(canvas, options.clone());
-                cache.rebuild(canvas, ops);
+                cache.rebuild(canvas, layer.base().map(Arc::as_ref), ops);
                 Some((layer.id, cache))
             })
             .collect();

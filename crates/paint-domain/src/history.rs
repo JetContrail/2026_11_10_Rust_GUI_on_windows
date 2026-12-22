@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use crate::{Document, DomainError, DrawOp, LayerId, Underlay};
+use crate::{CanvasSize, Document, DomainError, DrawOp, LayerId, Underlay};
 
 /// Default number of undo steps kept (requirement: at least 50).
 pub const DEFAULT_HISTORY_LIMIT: usize = 100;
@@ -89,6 +89,45 @@ impl History {
         Ok(self.undo.back())
     }
 
+    /// Number of oldest operations of `layer` that can be baked into pixels
+    /// without affecting undo or what is displayed.
+    ///
+    /// Operations that undo can still remove are excluded. So is everything
+    /// from the first [`DrawOp::Move`] whose source is not completely inside
+    /// the current canvas and every canvas undo can return to: what it draws
+    /// depends on the canvas size.
+    pub fn bakeable_ops(&self, doc: &Document, layer: LayerId) -> usize {
+        let Some(ops) = doc.ops(layer).filter(|_| self.redo.is_empty()) else {
+            return 0;
+        };
+        let undoable = self
+            .undo
+            .iter()
+            .filter(|c| matches!(c, EditCommand::AddOp { layer: l, .. } if *l == layer))
+            .count();
+        let canvas = self.smallest_canvas(doc);
+        ops[..ops.len().saturating_sub(undoable)]
+            .iter()
+            .position(
+                |op| matches!(op, DrawOp::Move { rect, .. } if rect.clamp_to(canvas) != *rect),
+            )
+            .unwrap_or(ops.len().saturating_sub(undoable))
+    }
+
+    /// Area shared by the current canvas and all canvases undo can restore.
+    fn smallest_canvas(&self, doc: &Document) -> CanvasSize {
+        self.undo
+            .iter()
+            .filter_map(|c| match c {
+                EditCommand::ReplaceUnderlay { before, .. } => Some(before.canvas),
+                EditCommand::AddOp { .. } => None,
+            })
+            .fold(doc.canvas(), |a, b| CanvasSize {
+                width: a.width.min(b.width),
+                height: a.height.min(b.height),
+            })
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -122,7 +161,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::{CanvasSize, Color, Point, RasterImage, StrokeWidth};
+    use crate::{Color, PixelRect, Point, RasterImage, StrokeWidth};
 
     fn add(i: usize) -> EditCommand {
         EditCommand::AddOp {
@@ -251,5 +290,56 @@ mod tests {
     fn limit_is_at_least_one() {
         assert_eq!(History::new(0).limit(), 1);
         assert!(History::default().limit() >= 50);
+    }
+
+    fn move_op(rect: PixelRect) -> EditCommand {
+        EditCommand::AddOp {
+            layer: Document::DRAWING_LAYER,
+            op: DrawOp::Move { rect, dx: 1, dy: 1 },
+        }
+    }
+
+    fn resize(doc: &Document, width: u32, height: u32) -> EditCommand {
+        EditCommand::ReplaceUnderlay {
+            before: doc.underlay(),
+            after: Underlay {
+                canvas: CanvasSize::new(width, height).unwrap(),
+                image: None,
+            },
+        }
+    }
+
+    #[test]
+    fn only_ops_beyond_the_undo_limit_are_bakeable() {
+        let mut doc = Document::default();
+        let mut h = History::new(3);
+        for i in 0..5 {
+            h.execute(&mut doc, add(i)).unwrap();
+        }
+        assert_eq!(h.bakeable_ops(&doc, Document::DRAWING_LAYER), 2);
+        assert_eq!(h.bakeable_ops(&doc, Document::UNDERLAY_LAYER), 0);
+        h.undo(&mut doc).unwrap();
+        assert_eq!(h.bakeable_ops(&doc, Document::DRAWING_LAYER), 0);
+        h.clear();
+        assert_eq!(h.bakeable_ops(&doc, Document::DRAWING_LAYER), 4);
+    }
+
+    #[test]
+    fn move_from_outside_a_reachable_canvas_is_not_bakeable() {
+        let mut doc = Document::default();
+        let mut h = History::new(2);
+        h.execute(&mut doc, add(0)).unwrap();
+        h.execute(&mut doc, move_op(PixelRect::new(90, 0, 20, 20)))
+            .unwrap();
+        let small = resize(&doc, 100, 100);
+        h.execute(&mut doc, small).unwrap();
+        let large = resize(&doc, 200, 200);
+        h.execute(&mut doc, large).unwrap();
+        // Undo can still return to the 100x100 canvas.
+        assert_eq!(h.bakeable_ops(&doc, Document::DRAWING_LAYER), 1);
+        for i in 1..3 {
+            h.execute(&mut doc, add(i)).unwrap();
+        }
+        assert_eq!(h.bakeable_ops(&doc, Document::DRAWING_LAYER), 2);
     }
 }

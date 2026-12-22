@@ -54,6 +54,18 @@ pub fn copy_region(src: &RasterImage, dst: &mut RasterImage, rect: PixelRect) {
     }
 }
 
+/// Copies `src` to the top-left corner of `dst`; parts that do not fit are
+/// dropped.
+pub(crate) fn copy_top_left(src: &RasterImage, dst: &mut RasterImage) {
+    let rows = src.height().min(dst.height()) as usize;
+    let row_len = src.width().min(dst.width()) as usize * 4;
+    let (src_stride, dst_stride) = (src.width() as usize * 4, dst.width() as usize * 4);
+    for row in 0..rows {
+        let (s, d) = (row * src_stride, row * dst_stride);
+        dst.pixels_mut()[d..d + row_len].copy_from_slice(&src.pixels()[s..s + row_len]);
+    }
+}
+
 /// Writes a tightly packed RGBA buffer produced by [`extract_region`] back.
 pub(crate) fn write_region(dst: &mut RasterImage, rect: PixelRect, data: &[u8]) {
     let rect = rect.clamp_to(dst.size());
