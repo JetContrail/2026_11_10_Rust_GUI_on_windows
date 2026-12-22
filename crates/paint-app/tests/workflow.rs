@@ -241,7 +241,7 @@ fn paste_many(vm: &mut PaintViewModel, count: i32) {
 }
 
 #[test]
-fn old_operations_are_baked_without_changing_the_picture() {
+fn old_operations_stay_vector() {
     let dir = tempfile::tempdir().unwrap();
     let small = dir.path().join("small.png");
     let large = dir.path().join("large.png");
@@ -254,12 +254,11 @@ fn old_operations_are_baked_without_changing_the_picture() {
     drag(&mut vm, &[(350.0, 350.0)]); // hidden by the small underlay
     vm.import_image(&small).unwrap();
 
-    // The first bake needs 13 images (the base includes the hidden dot),
-    // later ones more than the 4 that fill one 200x200 canvas.
+    // Operations beyond the undo limit are kept as vectors (#42, D2).
     let limit = DEFAULT_HISTORY_LIMIT;
     paste_many(&mut vm, limit as i32 + 20);
-    assert!(has_base(&vm));
-    assert!(ops_len(&vm) >= limit && ops_len(&vm) < limit + 5);
+    assert!(!has_base(&vm));
+    assert_eq!(ops_len(&vm), 1 + limit + 20);
 
     // The incrementally updated display equals a full re-render.
     let before = vm.render_export(ExportMode::DrawingOnly);
@@ -277,12 +276,13 @@ fn old_operations_are_baked_without_changing_the_picture() {
     }
     assert_eq!(vm.render_export(ExportMode::DrawingOnly), before);
 
-    // Reloading bakes the rest; the picture stays the same and unmodified.
-    let path = dir.path().join("baked.paint");
+    // Reloading keeps every operation; the picture stays the same.
+    let path = dir.path().join("vector.paint");
     vm.save_project_as(&path).unwrap();
     let mut reloaded = new_vm();
     reloaded.open_project(&path).unwrap();
-    assert_eq!(ops_len(&reloaded), 0);
+    assert!(!has_base(&reloaded));
+    assert_eq!(ops_len(&reloaded), 1 + limit + 20);
     assert!(!reloaded.is_modified());
     assert_eq!(reloaded.render_export(ExportMode::DrawingOnly), before);
 
