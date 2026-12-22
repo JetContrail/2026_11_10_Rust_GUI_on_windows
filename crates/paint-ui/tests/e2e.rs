@@ -436,35 +436,38 @@ fn cut_copy_paste_and_right_drag_move() {
     assert_eq!(drawing_alpha(&h, 80, 50), 0);
     assert_eq!(h.state().view_model().undo_len(), 2);
 
-    // Ctrl+V puts the cut content back at its original position.
+    // Ctrl+V while hovering the canvas places the top-left at the cursor.
+    h.event(Event::PointerMoved(screen(&h, 120.0, 80.0)));
+    h.run();
     ctrl(&mut h, Key::V);
     assert_eq!(h.state().message(), "貼り付けました");
-    assert!(drawing_alpha(&h, 80, 50) > 0);
+    assert_eq!(drawing_alpha(&h, 80, 50), 0);
+    assert!(drawing_alpha(&h, 200, 130) > 0);
     assert_eq!(
         h.state().view_model().selection(),
-        Some(PixelRect::new(0, 0, 200, 100))
+        Some(PixelRect::new(120, 80, 200, 100))
     );
 
     // Right-drag outside the selection does nothing.
-    right_drag(&mut h, (300.0, 300.0), (400.0, 400.0));
+    right_drag(&mut h, (50.0, 50.0), (100.0, 50.0));
     assert_eq!(h.state().view_model().undo_len(), 3);
 
     // Right-drag inside moves it (one undo step).
-    right_drag(&mut h, (100.0, 50.0), (100.0, 250.0));
+    right_drag(&mut h, (200.0, 130.0), (200.0, 330.0));
     assert_eq!(h.state().view_model().undo_len(), 4);
-    assert_eq!(drawing_alpha(&h, 80, 50), 0, "source is transparent");
-    assert!(drawing_alpha(&h, 80, 250) > 0);
+    assert_eq!(drawing_alpha(&h, 200, 130), 0, "source is transparent");
+    assert!(drawing_alpha(&h, 200, 330) > 0);
     assert_eq!(
         h.state().view_model().selection(),
-        Some(PixelRect::new(0, 200, 200, 100))
+        Some(PixelRect::new(120, 280, 200, 100))
     );
     ctrl(&mut h, Key::Z);
-    assert!(drawing_alpha(&h, 80, 50) > 0);
-    assert_eq!(drawing_alpha(&h, 80, 250), 0);
+    assert!(drawing_alpha(&h, 200, 130) > 0);
+    assert_eq!(drawing_alpha(&h, 200, 330), 0);
 }
 
 #[test]
-fn paste_external_image_at_visible_top_left() {
+fn paste_external_image_at_cursor_and_fallback_to_visible_top_left() {
     let dir = tempfile::tempdir().unwrap();
     let clipboard = FakeClipboard::default();
     let mut h = launch_with_clipboard(dir.path(), clipboard.clone());
@@ -472,6 +475,7 @@ fn paste_external_image_at_visible_top_left() {
     assert_eq!(h.state().message(), "クリップボードに画像がありません");
     assert_eq!(h.state().view_model().undo_len(), 0);
 
+    // Without the pointer over the canvas, Ctrl+V falls back to visible top-left.
     let blue = Color::rgb(0, 0, 255);
     *clipboard.0.lock().unwrap() = Some(RasterImage::filled(CanvasSize::new(3, 2).unwrap(), blue));
     ctrl(&mut h, Key::V);
@@ -481,6 +485,40 @@ fn paste_external_image_at_visible_top_left() {
         .render_export(ExportMode::DrawingOnly);
     assert_eq!(image.pixel(0, 0), Some(blue));
     assert_eq!(image.pixel(2, 1), Some(blue));
+    assert_eq!(
+        h.state().view_model().selection(),
+        Some(PixelRect::new(0, 0, 3, 2))
+    );
+
+    // Hovering the canvas places the pasted image's top-left at the cursor.
+    let green = Color::rgb(0, 255, 0);
+    *clipboard.0.lock().unwrap() = Some(RasterImage::filled(CanvasSize::new(3, 2).unwrap(), green));
+    h.event(Event::PointerMoved(screen(&h, 150.0, 90.0)));
+    h.run();
+    ctrl(&mut h, Key::V);
+    let image = h
+        .state()
+        .view_model()
+        .render_export(ExportMode::DrawingOnly);
+    assert_eq!(image.pixel(150, 90), Some(green));
+    assert_eq!(image.pixel(152, 91), Some(green));
+    assert_eq!(
+        h.state().view_model().selection(),
+        Some(PixelRect::new(150, 90, 3, 2))
+    );
+
+    // Edit -> Paste from the menu falls back to visible top-left.
+    let red = Color::rgb(255, 0, 0);
+    *clipboard.0.lock().unwrap() = Some(RasterImage::filled(CanvasSize::new(3, 2).unwrap(), red));
+    h.get_by_label("編集").click();
+    h.run();
+    h.get_by_label("貼り付け (Ctrl+V)").click();
+    h.run();
+    let image = h
+        .state()
+        .view_model()
+        .render_export(ExportMode::DrawingOnly);
+    assert_eq!(image.pixel(0, 0), Some(red));
     assert_eq!(
         h.state().view_model().selection(),
         Some(PixelRect::new(0, 0, 3, 2))

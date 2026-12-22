@@ -70,14 +70,30 @@ impl CanvasView {
         Some(rect.min + Vec2::new(p.x, p.y) * self.zoom)
     }
 
-    /// Canvas pixel at the top-left of the visible area (where images from
-    /// other applications are pasted).
+    /// Canvas pixel at the top-left of the visible area (fallback paste
+    /// position when the pointer is not over the canvas).
     pub(crate) fn visible_origin(&self) -> (i32, i32) {
         self.view_rect
             .and_then(|r| self.to_canvas(r.min))
             .map_or((0, 0), |p| {
                 (p.x.max(0.0).ceil() as i32, p.y.max(0.0).ceil() as i32)
             })
+    }
+
+    /// Canvas pixel where a pasted image's top-left corner is placed: the
+    /// cursor position when hovering the canvas, otherwise the top-left of
+    /// the visible area.
+    pub(crate) fn paste_origin(&self, pointer: Option<Pos2>) -> (i32, i32) {
+        let cursor = self.cursor.and_then(|_| {
+            let pos = pointer?;
+            let (view, screen) = self.view_rect.zip(self.screen_rect)?;
+            (view.contains(pos) && screen.contains(pos))
+                .then(|| self.to_canvas(pos))
+                .flatten()
+        });
+        cursor
+            .map(|p| (p.x.floor() as i32, p.y.floor() as i32))
+            .unwrap_or_else(|| self.visible_origin())
     }
 
     pub(crate) fn show(
