@@ -66,12 +66,10 @@ pub struct TextDraft {
     pub text: String,
 }
 
-/// The image of the last cut / copy and where it was taken from.
+/// The image of the last cut / copy so its alpha can be preserved on paste.
 #[derive(Debug, Clone)]
 struct CopiedImage {
     image: Arc<RasterImage>,
-    x: u32,
-    y: u32,
     /// What pasting it adds: the content without transparent margins
     /// (shared by every paste).
     content: Option<(PixelRect, Arc<RasterImage>)>,
@@ -413,8 +411,8 @@ impl PaintViewModel {
 
     /// Ctrl+C: the selected pixels of the drawing layer (`None` without a
     /// selection). Text being typed is committed first so that it is
-    /// included. The image and its position are remembered so that pasting
-    /// it back puts it at the same place.
+    /// included. The image is remembered so that pasting it back preserves
+    /// its alpha even when the system clipboard drops transparency.
     pub fn copy_selection(&mut self) -> Result<Option<RasterImage>, AppError> {
         self.commit_text()?;
         let events = self.tools.cancel();
@@ -431,8 +429,6 @@ impl PaintViewModel {
             self.copied = Some(CopiedImage {
                 content: trim_transparent(&image),
                 image,
-                x: rect.x,
-                y: rect.y,
             });
         }
         Ok(image)
@@ -450,22 +446,19 @@ impl PaintViewModel {
         Ok(Some(image))
     }
 
-    /// Ctrl+V: draws `image` on the drawing layer (one undo step) and
-    /// selects the pasted area. The image of the last cut / copy goes back
-    /// to its original position; other images go to `fallback` (the top-left
-    /// of the visible area). Parts outside the canvas are clipped.
-    pub fn paste_image(
-        &mut self,
-        image: RasterImage,
-        fallback: (i32, i32),
-    ) -> Result<(), AppError> {
+    /// Ctrl+V: draws `image` on the drawing layer with its top-left at
+    /// `origin` (one undo step) and selects the pasted area. When `image`
+    /// matches the last cut / copy, its original alpha is preserved. Parts
+    /// outside the canvas are clipped.
+    pub fn paste_image(&mut self, image: RasterImage, origin: (i32, i32)) -> Result<(), AppError> {
         self.commit_text()?;
         let events = self.tools.cancel();
         self.apply_tool_events(events)?;
         let area = PixelRect::new(0, 0, image.width(), image.height());
-        let ((x, y), content) = match &self.copied {
-            Some(c) if c.matches(&image) => ((c.x as i32, c.y as i32), c.content.clone()),
-            _ => (fallback, trim_transparent(&Arc::new(image))),
+        let (x, y) = origin;
+        let content = match &self.copied {
+            Some(c) if c.matches(&image) => c.content.clone(),
+            _ => trim_transparent(&Arc::new(image)),
         };
         // Transparent margins are not stored; a fully transparent image
         // only selects its area.
@@ -1186,7 +1179,7 @@ mod tests {
     }
 
     #[test]
-    fn copy_cut_and_paste_back_to_the_original_place() {
+    fn copy_cut_and_paste_at_given_origin() {
         let (mut vm, _) = vm();
         red_dot(&mut vm);
         select(&mut vm, (5.0, 5.0), (20.0, 20.0));
@@ -1203,11 +1196,12 @@ mod tests {
         vm.clear_selection();
         vm.paste_image(image, (40, 30)).unwrap();
         assert_eq!(vm.undo_len(), 3);
-        assert_eq!(pixel(&vm, 10, 10), RED, "pasted at the copied position");
-        assert_eq!(vm.selection(), Some(PixelRect::new(5, 5, 15, 15)));
+        assert_eq!(pixel(&vm, 45, 35), RED, "pasted with top-left at origin");
+        assert_eq!(pixel(&vm, 10, 10), Color::TRANSPARENT);
+        assert_eq!(vm.selection(), Some(PixelRect::new(40, 30, 15, 15)));
 
         assert!(vm.undo().unwrap());
-        assert_eq!(pixel(&vm, 10, 10), Color::TRANSPARENT);
+        assert_eq!(pixel(&vm, 45, 35), Color::TRANSPARENT);
         assert!(vm.undo().unwrap());
         assert_eq!(pixel(&vm, 10, 10), RED, "cut undone");
     }
@@ -1229,8 +1223,8 @@ mod tests {
         let opaque = RasterImage::from_rgba(image.size(), opaque).unwrap();
         vm.cut_selection().unwrap();
         vm.paste_image(opaque, (40, 30)).unwrap();
-        assert_eq!(pixel(&vm, 10, 10), RED);
-        assert_eq!(pixel(&vm, 6, 6), Color::TRANSPARENT, "copied alpha kept");
+        assert_eq!(pixel(&vm, 45, 35), RED);
+        assert_eq!(pixel(&vm, 41, 31), Color::TRANSPARENT, "copied alpha kept");
     }
 
     #[test]
@@ -1361,11 +1355,8 @@ mod tests {
         assert_eq!(pixel(&vm, 30, 20), blue, "external image at fallback");
         assert_eq!(vm.selection(), Some(PixelRect::new(30, 20, 4, 4)));
         vm.paste_image(empty, (50, 40)).unwrap();
-        assert_eq!(
-            vm.selection(),
-            Some(PixelRect::new(0, 0, 4, 4)),
-            "same image"
-        );
+        assert_eq!(vm.selection(), Some(PixelRect::new(50, 40, 4, 4)));
+        assert_eq!(image_ops(&vm).len(), 1, "transparent copy adds no op");
     }
 
     fn image_ops(vm: &PaintViewModel) -> Vec<(i32, i32, Arc<RasterImage>)> {

@@ -3,7 +3,7 @@ use eframe::egui::{
     Vec2,
 };
 use paint_app::PaintViewModel;
-use paint_domain::{Document, Point, RasterImage};
+use paint_domain::{CanvasSize, Document, Point, RasterImage};
 use paint_engine::extract_region;
 
 pub(crate) const MIN_ZOOM: f32 = 0.1;
@@ -70,14 +70,32 @@ impl CanvasView {
         Some(rect.min + Vec2::new(p.x, p.y) * self.zoom)
     }
 
-    /// Canvas pixel at the top-left of the visible area (where images from
-    /// other applications are pasted).
+    /// Canvas pixel at the top-left of the visible area (fallback paste
+    /// position when the pointer is not over the canvas).
     pub(crate) fn visible_origin(&self) -> (i32, i32) {
         self.view_rect
             .and_then(|r| self.to_canvas(r.min))
             .map_or((0, 0), |p| {
                 (p.x.max(0.0).ceil() as i32, p.y.max(0.0).ceil() as i32)
             })
+    }
+
+    /// Canvas pixel where a pasted image's top-left corner is placed: the
+    /// cursor position when hovering inside the canvas pixel bounds, otherwise
+    /// the top-left of the visible area.
+    pub(crate) fn paste_origin(&self, pointer: Option<Pos2>, canvas: CanvasSize) -> (i32, i32) {
+        let cursor = self.cursor.and_then(|_| {
+            let pos = pointer?;
+            let (view, screen) = self.view_rect.zip(self.screen_rect)?;
+            if !view.contains(pos) || !screen.contains(pos) {
+                return None;
+            }
+            let p = self.to_canvas(pos)?;
+            let (x, y) = (p.x.floor() as i32, p.y.floor() as i32);
+            (x >= 0 && y >= 0 && x < canvas.width as i32 && y < canvas.height as i32)
+                .then_some((x, y))
+        });
+        cursor.unwrap_or_else(|| self.visible_origin())
     }
 
     pub(crate) fn show(

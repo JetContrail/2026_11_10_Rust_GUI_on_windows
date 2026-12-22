@@ -149,7 +149,10 @@ impl PaintApp {
             self.copy();
         }
         if paste {
-            self.paste();
+            let origin = self
+                .canvas
+                .paste_origin(ctx.input(|i| i.pointer.hover_pos()), self.vm.canvas());
+            self.paste_at(origin);
         }
         if open {
             self.open_image();
@@ -305,7 +308,7 @@ impl PaintApp {
                     self.copy();
                 }
                 if ui.button(tr().paste_shortcut).clicked() {
-                    self.paste();
+                    self.paste_at(self.canvas.visible_origin());
                 }
                 if ui.button(tr().delete_selection).clicked() {
                     self.delete_selection();
@@ -537,10 +540,10 @@ impl PaintApp {
         }
     }
 
-    fn paste(&mut self) {
+    fn paste_at(&mut self, origin: (i32, i32)) {
         match self.clipboard.get_image() {
             Ok(Some(image)) => {
-                let result = self.vm.paste_image(image, self.canvas.visible_origin());
+                let result = self.vm.paste_image(image, origin);
                 self.report(result, tr().pasted);
             }
             Ok(None) => self.message = tr().clipboard_empty.to_owned(),

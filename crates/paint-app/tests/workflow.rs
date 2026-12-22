@@ -193,11 +193,11 @@ fn cut_paste_and_move_are_saved_and_reloaded() {
     let image = vm.copy_selection().unwrap().unwrap();
     vm.cut_selection().unwrap();
     assert_eq!(drawing_pixel(&vm, 20, 20).a, 0);
-    // An external image (not the copied one) goes to the given position.
+    // Both external and copied images go to the given top-left origin.
     let other = RasterImage::filled(CanvasSize::new(4, 4).unwrap(), Color::WHITE);
     vm.paste_image(other, (100, 50)).unwrap();
-    vm.paste_image(image, (0, 0)).unwrap();
-    assert_eq!(drawing_pixel(&vm, 20, 20), BLUE, "copied image goes back");
+    vm.paste_image(image, (10, 10)).unwrap();
+    assert_eq!(drawing_pixel(&vm, 20, 20), BLUE, "pasted at given origin");
     assert!(vm.secondary_pressed(Point::new(20.0, 20.0)).unwrap());
     vm.pointer_released(Point::new(60.0, 40.0)).unwrap();
     assert_eq!(drawing_pixel(&vm, 60, 40), BLUE);
